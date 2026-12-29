@@ -463,6 +463,7 @@ static void ApplyNewGameSetup();
 // finished-game unlock state (all weapons, max ammo, cleared wanted, full
 // health/armour, max respect/progress, money).
 static void ApplyNewGameSetup() {
+    g_keyFrames[VK_CONTROL].store(0);
     CPlayerPed* player = FindPlayerPed(0);
     if (!player) return;
     if (player->bInVehicle && player->m_pVehicle) {
@@ -495,11 +496,13 @@ static void ApplyNewGameSetup() {
     player->m_fHealth = player->m_fMaxHealth;
     player->m_fArmour = 100.0f;
     CWorld::Players[0].m_nMoney = 1000000;
+    CWorld::Players[0].m_nDisplayMoney = 1000000;
     CStats::SetStatValue((unsigned short)STAT_TOTAL_PROGRESS, 100.0f);
     CStats::SetStatValue((unsigned short)STAT_PROGRESS_MADE, 100.0f);
     CStats::SetStatValue((unsigned short)STAT_RESPECT, 1000.0f);
     CStats::SetStatValue((unsigned short)STAT_TOTAL_RESPECT, 1000.0f);
-    BridgeLog("new game setup: grove spawn, weapons=%d, unlocked", weaponCount);
+    BridgeLog("new game setup: grove spawn, weapons=%d, unlocked, money=%d",
+        weaponCount, CWorld::Players[0].m_nMoney);
 }
 
 static void BackgroundGameWindow(HWND h) {
