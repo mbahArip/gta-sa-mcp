@@ -46,7 +46,7 @@ Run `bun run gen-registry` after changing the registry or tool index.
 
 | Tool | Description | Parameters |
 |---|---|---|
-| `game_launch` | Launch headless by default (hidden, muted, input-isolated, no focus steal) | `headless?: bool` |
+| `game_launch` | Launch headless by default; starts a fresh new game at Grove Street with the story intro skipped and everything unlocked (weapons, ammo, health, armour, wanted cleared) | `headless?: bool` |
 | `game_status` | Process PID, bridge connection and cached scene | `{}` |
 | `game_state` | Current scene: loading, menu, paused, cutscene, in_game | `{}` |
 | `game_kill` | Kill the game process and remove sentinel files (server-spawned games are also auto-closed after 15 min idle and on server exit) | `{}` |

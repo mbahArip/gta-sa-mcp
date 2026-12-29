@@ -457,6 +457,50 @@ static HWND FindGameWindow() {
 }
 
 static void ConfigureHeadlessWindow(HWND h);
+static void ApplyNewGameSetup();
+
+// MCP-fastboot new game setup: place CJ at Grove Street and apply a
+// finished-game unlock state (all weapons, max ammo, cleared wanted, full
+// health/armour, max respect/progress, money).
+static void ApplyNewGameSetup() {
+    CPlayerPed* player = FindPlayerPed(0);
+    if (!player) return;
+    if (player->bInVehicle && player->m_pVehicle) {
+        player->m_pVehicle->RemoveDriver(false);
+        player->bInVehicle = false;
+    }
+    const CVector grove{ 2495.0f, -1678.0f, 13.0f };
+    player->m_nAreaCode = 0;
+    CGame::currArea = 0;
+    player->Teleport(grove, false);
+    CStreaming::LoadScene(&grove);
+
+    int weaponCount = 0;
+    for (int id : kGtaWeaponIds) {
+        if (id <= 0) continue;
+        CWeaponInfo* wi = CWeaponInfo::GetWeaponInfo((eWeaponType)id);
+        if (wi && wi->m_nModelId > 0) {
+            CStreaming::RequestModel(wi->m_nModelId, GAME_REQUIRED);
+            CStreaming::LoadAllRequestedModels(false);
+            CStreaming::SetModelIsDeletable(wi->m_nModelId);
+        }
+        player->GiveWeapon((eWeaponType)id, 999u, true);
+        ++weaponCount;
+    }
+    player->SetCurrentWeapon((eWeaponType)31); // M4
+
+    if (player->m_pPlayerData && player->m_pPlayerData->m_pWanted) {
+        player->m_pPlayerData->m_pWanted->SetWantedLevel(0);
+    }
+    player->m_fHealth = player->m_fMaxHealth;
+    player->m_fArmour = 100.0f;
+    CWorld::Players[0].m_nMoney = 1000000;
+    CStats::SetStatValue((unsigned short)STAT_TOTAL_PROGRESS, 100.0f);
+    CStats::SetStatValue((unsigned short)STAT_PROGRESS_MADE, 100.0f);
+    CStats::SetStatValue((unsigned short)STAT_RESPECT, 1000.0f);
+    CStats::SetStatValue((unsigned short)STAT_TOTAL_RESPECT, 1000.0f);
+    BridgeLog("new game setup: grove spawn, weapons=%d, unlocked", weaponCount);
+}
 
 static void BackgroundGameWindow(HWND h) {
     if (!h) return;
@@ -2320,6 +2364,10 @@ public:
 
         g_running = true;
         g_fastboot = true;
+        // imfast.asi auto-loads the last save at startup (VKEY_AVOID_LOAD defaults
+        // to Ctrl). Hold Ctrl so the frontend appears and the MCP fastboot can
+        // start a fresh new game instead of loading a save.
+        g_keyFrames[VK_CONTROL].store(1200);
 
         // Lifecycle instrumentation
         Events::initGameEvent += [] { RecordLifecycle("initGame"); };
@@ -2361,7 +2409,12 @@ public:
             if (!playerReady && ++g_fastbootTimer >= 20) {
                 g_fastbootTimer = 0;
                 BridgeLog("boot: triggering new game (20 frontend frames)");
+                CGame::bMissionPackGame = 0;
+                auto* menu = reinterpret_cast<uint8_t*>(&FrontEndMenuManager);
+                menu[0x15F] = 0; // m_SelectedSlot
+                menu[0x32] = 1;  // m_bDontDrawFrontEnd
                 FrontEndMenuManager.DoSettingsBeforeStartingAGame();
+                g_keyFrames[VK_CONTROL].store(0);
             }
         };
 
@@ -2413,6 +2466,7 @@ public:
                     } else if (++g_fastbootStableFrames >= 120) {
                         g_fastboot = false;
                         BridgeLog("boot: gameplay reached");
+                        ApplyNewGameSetup();
                     }
                 } else {
                     g_fastbootStableFrames = 0;

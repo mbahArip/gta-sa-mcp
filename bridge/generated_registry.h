@@ -3,6 +3,8 @@
 static const int kGtaWeatherIds[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20 };
 static const int kGtaRadioIds[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13 };
 static const int kGtaStatIds[] = { 0, 1, 21, 22, 23, 24, 25, 64, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 160, 223, 225, 229, 230 };
+static const int kGtaWeaponIds[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46 };
 static inline bool IsKnownWeatherId(int id) { for (int v : kGtaWeatherIds) if (v == id) return true; return false; }
 static inline bool IsKnownRadioId(int id) { for (int v : kGtaRadioIds) if (v == id) return true; return false; }
 static inline bool IsKnownStatId(int id) { for (int v : kGtaStatIds) if (v == id) return true; return false; }
+static inline bool IsKnownWeaponId(int id) { for (int v : kGtaWeaponIds) if (v == id) return true; return false; }
