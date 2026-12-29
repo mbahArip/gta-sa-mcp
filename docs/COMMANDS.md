@@ -29,6 +29,7 @@ Run `bun run gen-registry` after changing the registry or tool index.
 - `script_call_opcode` rejects unknown argument types, bounds-checks its buffer, and returns outputs, e.g. `{ opcode: "0x01BD", outputs: ["int"] }`.
 - `call_function` only accepts signatures verified against the 1.0 US exe and listed in the bridge registry; pass `list: true` to enumerate.
 - `audio_set_radio` uses gta-reversed `eRadioID` (0=emergency, 1=Playback FM, ..., 13=OFF); weather and stat IDs come from `data/registry.json`.
+- `game_launch` skips the story intro and starts a fresh new game at Grove Street instead of loading a save: all 43 weapons with full ammo, full health/armour, wanted cleared, 100% progress, max respect, $1,000,000. Use `save_load` when you want to load a save slot.
 - Server-spawned games are closed automatically after 15 minutes of MCP inactivity (`GTASA_IDLE_KILL_MINUTES`), when the server exits, and on startup if a stale sentinel is left behind with a dead bridge pipe (`GTASA_AUTO_KILL=0` disables).
 
 ## Protocol
@@ -46,7 +47,7 @@ Run `bun run gen-registry` after changing the registry or tool index.
 
 | Tool | Description | Parameters |
 |---|---|---|
-| `game_launch` | Launch headless by default; starts a fresh new game at Grove Street with the story intro skipped and everything unlocked (weapons, ammo, health, armour, wanted cleared) | `headless?: bool` |
+| `game_launch` | Launch headless by default; starts a fresh new game at Grove Street (story skipped) with all weapons/ammo, full health/armour, wanted cleared, 100% progress, max respect and $1,000,000 | `headless?: bool` |
 | `game_status` | Process PID, bridge connection and cached scene | `{}` |
 | `game_state` | Current scene: loading, menu, paused, cutscene, in_game | `{}` |
 | `game_kill` | Kill the game process and remove sentinel files (server-spawned games are also auto-closed after 15 min idle and on server exit) | `{}` |
