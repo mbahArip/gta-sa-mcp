@@ -181,6 +181,9 @@ static ULONGLONG g_fastbootWaitStarted = 0;
 // ---- fast-boot -------------------------------------------------------------
 static bool g_fastboot = false;
 static int  g_fastbootTimer = 0;
+static const int kNewGameMoney = 1000000;
+static int  g_moneySettleFrames = 0;
+static bool g_moneyResetLogged = false;
 static const ULONGLONG kQueueTtlMs = 15000;
 static const int kProtocolVersion = 2;
 
@@ -495,14 +498,19 @@ static void ApplyNewGameSetup() {
     }
     player->m_fHealth = player->m_fMaxHealth;
     player->m_fArmour = 100.0f;
-    CWorld::Players[0].m_nMoney = 1000000;
-    CWorld::Players[0].m_nDisplayMoney = 1000000;
+    const int moneyBefore = CWorld::Players[0].m_nMoney;
+    CWorld::Players[0].m_nMoney = kNewGameMoney;
+    CWorld::Players[0].m_nDisplayMoney = kNewGameMoney;
     CStats::SetStatValue((unsigned short)STAT_TOTAL_PROGRESS, 100.0f);
     CStats::SetStatValue((unsigned short)STAT_PROGRESS_MADE, 100.0f);
     CStats::SetStatValue((unsigned short)STAT_RESPECT, 1000.0f);
     CStats::SetStatValue((unsigned short)STAT_TOTAL_RESPECT, 1000.0f);
-    BridgeLog("new game setup: grove spawn, weapons=%d, unlocked, money=%d",
-        weaponCount, CWorld::Players[0].m_nMoney);
+    // The new-game script awards +$1,000,000 right after the intro is skipped;
+    // hold the finished-game money for a few seconds so it settles at our value.
+    g_moneySettleFrames = 300;
+    g_moneyResetLogged = false;
+    BridgeLog("new game setup: grove spawn, weapons=%d, unlocked, moneyBefore=%d, money=%d",
+        weaponCount, moneyBefore, kNewGameMoney);
 }
 
 static void BackgroundGameWindow(HWND h) {
@@ -2423,6 +2431,21 @@ public:
 
         Events::gameProcessEvent += [] {
             UpdateGameStateSnapshot();
+            if (g_moneySettleFrames > 0) {
+                --g_moneySettleFrames;
+                if (CWorld::Players[0].m_nMoney != kNewGameMoney) {
+                    if (!g_moneyResetLogged) {
+                        g_moneyResetLogged = true;
+                        BridgeLog("new game setup: reset scripted money %d -> %d",
+                            CWorld::Players[0].m_nMoney, kNewGameMoney);
+                    }
+                    CWorld::Players[0].m_nMoney = kNewGameMoney;
+                    CWorld::Players[0].m_nDisplayMoney = kNewGameMoney;
+                }
+                if (g_moneySettleFrames == 0) {
+                    BridgeLog("new game setup: money settled at %d", CWorld::Players[0].m_nMoney);
+                }
+            }
             EnsurePresentHook();
             if (g_restoreGameDirAfterLoad.exchange(false)) {
                 // CFileMgr::SetDirMyDocuments changes the process working directory;
