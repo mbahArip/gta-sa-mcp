@@ -1,0 +1,22 @@
+{
+  "name": "edge-vehicle-types",
+  "description": "Spawn every vehicle subtype (car, bike, BMX, boat, heli, plane, train) from a known save and reset afterwards.",
+  "setup": [
+    { "action": "save_load", "slot": 0 }
+  ],
+  "steps": [
+    { "action": "command", "cmd": "vehicle_spawn", "params": { "modelId": 411, "offsetX": 6 } },
+    { "action": "command", "cmd": "vehicle_spawn", "params": { "modelId": 521, "offsetX": 8 } },
+    { "action": "command", "cmd": "vehicle_spawn", "params": { "modelId": 481, "offsetX": 10 } },
+    { "action": "command", "cmd": "vehicle_spawn", "params": { "modelId": 452, "offsetX": 12 } },
+    { "action": "command", "cmd": "vehicle_spawn", "params": { "modelId": 425, "offsetX": 14 } },
+    { "action": "command", "cmd": "vehicle_spawn", "params": { "modelId": 476, "offsetX": 16 } },
+    { "action": "command", "cmd": "vehicle_spawn", "params": { "modelId": 537, "offsetX": 18 } },
+    { "action": "wait_frames", "frames": 10 },
+    { "action": "assert_state", "condition": { "path": "player.x", "op": "exists" } },
+    { "action": "screenshot", "label": "vehicle-types" }
+  ],
+  "cleanup": [
+    { "action": "save_load", "slot": 0 }
+  ]
+}

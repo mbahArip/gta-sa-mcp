@@ -68,7 +68,7 @@ export function registerPedTools(server: McpServer) {
                        "play_anim",
                        "die",
                      ]).describe("Task action to assign"),
-      vehicleHandle: z.number().int().optional().describe("Target vehicle (required for enter_vehicle)"),
+      vehicleHandle: z.number().int().optional().describe("Target vehicle (required for enter_vehicle, leave_vehicle and drive_to)"),
       x:             z.number().optional().describe("Target X (for drive_to)"),
       y:             z.number().optional().describe("Target Y (for drive_to)"),
       z:             z.number().optional().describe("Target Z (for drive_to)"),

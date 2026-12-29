@@ -1,0 +1,12 @@
+{
+  "name": "smoke-basic",
+  "description": "Baseline gameplay observation: state, frames, injected input, screenshot.",
+  "steps": [
+    { "action": "assert_state", "condition": { "path": "player.health", "op": "gte", "value": 0 } },
+    { "action": "wait_frames", "frames": 5 },
+    { "action": "pad_input", "frames": 3, "leftStickY": -64 },
+    { "action": "key_tap", "keyCode": 75, "frames": 2 },
+    { "action": "screenshot", "label": "smoke" },
+    { "action": "assert_state", "condition": { "path": "player.x", "op": "exists" } }
+  ]
+}

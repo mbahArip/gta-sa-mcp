@@ -1,0 +1,17 @@
+{
+  "name": "edge-entities-values",
+  "description": "Invalid handles, out-of-range enum values, unknown registry entries and invalid memory accesses return structured errors.",
+  "steps": [
+    { "action": "expect_error", "cmd": "ped_get", "params": { "handle": 999999 }, "code": "BAD_HANDLE" },
+    { "action": "expect_error", "cmd": "vehicle_get", "params": { "handle": 999999 }, "code": "BAD_HANDLE" },
+    { "action": "expect_error", "cmd": "camera_point_at", "params": { "pedHandle": 999999 }, "code": "BAD_HANDLE" },
+    { "action": "expect_error", "cmd": "world_set_weather", "params": { "weatherId": 99 }, "code": "BAD_ARGUMENT" },
+    { "action": "expect_error", "cmd": "audio_set_radio", "params": { "stationId": 99 }, "code": "BAD_ARGUMENT" },
+    { "action": "expect_error", "cmd": "memory_read", "params": { "address": 1, "size": 4 }, "code": "BAD_ADDRESS" },
+    { "action": "expect_error", "cmd": "call_function", "params": { "name": "NoSuchFunction" }, "code": "UNKNOWN_FUNCTION" },
+    { "action": "expect_error", "cmd": "plugin_unload", "params": { "pluginName": "not_loaded.asi" }, "code": "MODULE_NOT_LOADED" },
+    { "action": "expect_error", "cmd": "save_load", "params": { "slot": 7 }, "code": "SAVE_INVALID" },
+    { "action": "expect_error", "cmd": "script_call_opcode", "params": { "opcode": 258, "types": "bogus", "values": "1" }, "code": "BAD_ARGUMENT" },
+    { "action": "expect_error", "cmd": "wait_until", "params": { "path": "player.health", "op": "gt", "value": 99999, "timeoutMs": 150 }, "code": "TIMEOUT" }
+  ]
+}

@@ -1,39 +1,14 @@
 # gta-sa-mcp
 
-MCP server that lets a coding agent **drive a live GTA San Andreas process** — read game state, spawn stuff, run any SCM opcode, poke memory, and hot-reload the plugin you're building without restarting the game.
+MCP server and in-process bridge that turn a live **GTA San Andreas 1.0 US** process into an unattended test harness for ASI plugins: build, load, inject input, run scenarios, inspect patches, capture frames, and hot-reload without touching the user's desktop.
 
-Built for **GTA SA 1.0 US** plugin development. 73 tools, one named pipe, zero game restarts.
+- **85 tools** across 12 modules
+- Headless by default: hidden window, muted audio, in-process input injection, no focus steal
+- Protocol v2 over a per-process named pipe (`\\.\pipe\gtasa_mcp_<pid>`)
+- Structured error codes, crash minidumps, and deterministic scenario runner
+- Plugin test header with manifests, hit counters, assertions and unload export
 
----
-
-## What it's for
-
-You're writing a `.asi` plugin with [plugin-sdk](https://github.com/DK22Pac/plugin-sdk). Normally every test cycle is: build → copy `.asi` → restart game → load save → drive to a spot → check. That's minutes per iteration.
-
-With this, the agent does:
-
-```
-game_launch                                    # boots + skips intro automatically
-plugin_reload({pluginName:"myplugin.asi", path:"C:/build/myplugin.asi"})
-plugin_log_read({pluginName:"myplugin.asi"})
-screenshot
-```
-
-…and sees the result. Iteration is seconds.
-
-Concrete uses:
-
-| Use | How |
-|---|---|
-| **Plugin dev loop** | `plugin_load` / `plugin_reload` / `plugin_unload` / `plugin_log_read` — rebuild and reload without exiting |
-| **Verify behaviour** | `screenshot`, `player_get`, `vehicle_get`, `ped_get`, `world_pool_dump` — assert on real state, not guesses |
-| **Set up a scenario** | `player_teleport`, `vehicle_spawn`, `ped_spawn`, `world_set_time`, `world_set_weather` — put the world in the exact state the bug needs |
-| **Test hotkeys** | `key_tap` — inject VK codes for N frames, no physical keyboard |
-| **Reverse engineering** | `memory_read` / `memory_write` / `memory_nop` at any address |
-| **Call anything** | `script_call_opcode` — all ~2000 GTA SA SCM commands, plus `sdk_lookup` for the IDs |
-| **Cinematic shots** | `camera_set_pos`, `camera_point_at`, `camera_fade`, `camera_shake`, `world_set_timescale` |
-
-Not for: playing the game, speedrunning, or Definitive Edition (classic 1.0 US only).
+References used for behavior and types: [`Dryxio/plugin-sdk-sa`](https://github.com/Dryxio/plugin-sdk-sa) (pinned below) and [`gta-reversed-modern`](https://github.com/gta-reversed/gta-reversed-modern). Behavior is always verified against the 1.0 US executable.
 
 ---
 
@@ -43,14 +18,12 @@ Not for: playing the game, speedrunning, or Definitive Edition (classic 1.0 US o
 
 - **GTA San Andreas 1.0 US** (Compact or Hoodlum exe)
 - **ASI Loader** in the game folder — [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases)
-- **[Bun](https://bun.sh) ≥ 1.0**
+- **[Bun](https://bun.sh) >= 1.0**
 - Windows (the bridge is Win32-only)
 
 ### 2. Drop in the bridge
 
-Download `debug_bridge.asi` from the [latest release](../../releases/latest) and copy it next to `gta_sa.exe`.
-
-The bridge is **dormant unless `mcp_debug.lock` exists** in the game directory — if you launch the game normally, it does nothing and costs nothing.
+Copy `debug_bridge.asi` next to `gta_sa.exe`. The bridge stays dormant unless `mcp_debug.lock` exists in the game directory.
 
 ### 3. Get the server
 
@@ -62,13 +35,13 @@ bun install
 
 ### 4. Find your game path
 
-Resolution order: `--gamePath=` arg → `GTASA_PATH` env → Windows registry → error. If GTA SA is in the default Rockstar/Steam location, the registry works and you can skip this.
+Resolution order: `--gamePath=` arg -> `GTASA_PATH` env -> Windows registry -> error. Multiple game instances can be targeted with `--pid=<pid>` or `GTASA_PID`; each game process serves a unique pipe named after its PID.
 
 ---
 
 ## Use with a coding agent
 
-The server speaks stdio MCP. Point any MCP client at it.
+The server speaks stdio MCP.
 
 ### opencode / jcode (`~/.config/opencode/opencode.json`)
 
@@ -87,190 +60,209 @@ The server speaks stdio MCP. Point any MCP client at it.
 }
 ```
 
-### Claude Desktop / Cursor / Antigravity (`mcpServers` shape)
-
-```json
-{
-  "mcpServers": {
-    "gta-sa-mcp": {
-      "command": "bun",
-      "args": ["run", "C:/path/to/gta-sa-mcp/src/index.ts"],
-      "env": {
-        "GTASA_PATH": "D:/Games/gta sa/GTA San Andreas"
-      }
-    }
-  }
-}
-```
-
-Use forward slashes in paths. Restart the client after editing.
-
 ### First session
 
-```
-game_launch
-```
-
-Launches the game, creates `mcp_debug.lock`, waits for the pipe. The bridge auto-skips the intro cutscene so you land in gameplay.
-
-Then confirm:
-
-```
-game_status      # { running, bridgeConnected, state }
+```text
+game_launch      # headless by default: hidden, muted, input-isolated, no focus steal
+game_status      # { running, pid, bridgeConnected, state }
 game_state       # { scene: "in_game", ... }
 ```
 
+`game_launch` creates `mcp_debug.lock` + `mcp_headless.lock`, launches `gta_sa.exe`, auto-skips the intro and waits for the pipe. Pass `headless: false` only when a visible, audible window is intentional. Server-spawned games are closed automatically after 15 minutes of MCP inactivity, when the server exits, or on startup if a stale sentinel is left behind with a dead bridge pipe.
+
 ### The one rule
 
-**Gameplay commands only execute when `scene === "in_game"`.** During loading, menu, pause, or a cutscene they queue and expire after 15 seconds with:
-
-```
-queued command expired waiting for gameplay (15s)
-```
-
-That is not a bug — check `game_state` first. `game_state` itself always answers immediately (served from a 100 ms cache).
+**Gameplay commands only execute when `scene === "in_game"`.** Commands queue during loading/menu/pause/cutscene and expire after 15 s even if the game loop is not firing `gameProcessEvent`. `game_state` always answers immediately.
 
 ---
 
-## Tool reference
+## Headless guarantees
 
-73 tools across 11 modules. Full parameter docs: [`docs/COMMANDS.md`](docs/COMMANDS.md).
+Applied before the window appears; the run aborts if a required hook/patch cannot be installed.
+
+| Risk | Behavior |
+|---|---|
+| Focus stealing | `ShowWindow`, `SetForegroundWindow` and `SetActiveWindow` hooks suppress activation for the game's own window; hidden window never enters Alt-Tab/taskbar |
+| Unfocused pause | Verified 1.0 US byte patches make `IsForegroundApp()` return true and NOP the background sleep branch (`0x748A8D`) |
+| Mouse | Hidden window; game never reads real mouse state; virtual pad overwrites `CPad::NewState` after `UpdatePads` |
+| Cursor | `SetCursorPos` and `ClipCursor` hooks are no-ops in headless mode; the hidden window at `(-32000,-32000)` would otherwise yank the desktop cursor to a screen corner on every gameplay frame |
+| Keyboard / plugin hotkeys | In-process `GetAsyncKeyState`, `GetKeyState`, `GetKeyboardState` hooks return only injected keys in headless mode; `key_tap` also posts window messages and updates `CPad::NewKeyState` |
+| Gamepad | `pad_input` writes sticks/buttons into `CPad::NewState` for N frames |
+| Sound | Music/effects master volumes forced to 0 (including after reload); radio auto-retune off |
+| Crash dialogs | `SetErrorMode` suppresses critical/GPF/file-error dialogs; `SetUnhandledExceptionFilter` writes a minidump + JSON crash report |
+| Screenshot | D3D9 back buffer captured in-process on the Present hook, including HUD; device-lost/reset handled |
+
+Bridge patches are recorded and reported by `hook_inspect` / `conflict_check` with source addresses verified against the exe. Verification failure aborts headless launch instead of running with partial isolation.
+
+---
+
+## Tools
+
+Full parameter docs: [`docs/COMMANDS.md`](docs/COMMANDS.md) (generated from `data/registry.json` and the tool index by `tools/gen-registry.ts`).
 
 | Module | # | Tools |
 |---|---|---|
 | `game.ts` | 7 | `game_launch` `game_status` `game_state` `game_kill` `game_cheat` `key_tap` `screenshot` |
+| `testing.ts` | 12 | `pad_input` `frame_capture` `save_load` `wait_until` `assert_state` `lifecycle_watch` `hook_inspect` `conflict_check` `call_function` `plugin_test_status` `crash_report` `run_tests` |
 | `player.ts` | 11 | `player_get` `player_set` `player_teleport` `player_enter_vehicle` `player_give_weapon` `player_remove_weapon` `player_clear_weapons` `player_set_skin` `player_set_stat` `player_get_stat` `player_clear_wanted` |
 | `vehicle.ts` | 10 | `vehicle_spawn` `vehicle_get` `vehicle_set` `vehicle_set_color` `vehicle_tune` `vehicle_pop_tire` `vehicle_set_door_state` `vehicle_teleport` `vehicle_fix` `vehicle_remove` |
 | `ped.ts` | 9 | `ped_spawn` `ped_get` `ped_set` `ped_set_task` `ped_clear_tasks` `ped_give_weapon` `ped_teleport` `ped_resurrect` `ped_remove` |
-| `world.ts` | 18 | time, weather, timescale, gravity, traffic/ped density, explosions, objects, pickups, fire, pool dump, radar blips |
+| `world.ts` | 18 | time, weather, timescale, gravity, density, explosions, objects, pickups, fire, pool dump, radar blips |
 | `camera.ts` | 7 | `camera_get` `camera_set_pos` `camera_point_at` `camera_restore` `camera_fade` `camera_shake` `camera_set_mode` |
 | `audio.ts` | 2 | `audio_play_sound` `audio_set_radio` |
 | `plugin.ts` | 4 | `plugin_load` `plugin_unload` `plugin_reload` `plugin_log_read` |
 | `memory.ts` | 3 | `memory_read` `memory_write` `memory_nop` |
-| `script.ts` | 1 | `script_call_opcode` — any SCM opcode |
-| `helper.ts` | 1 | `sdk_lookup` — weapons / vehicles / weather / stats / radio / pedTypes / tasks / tuning / cheats / commonOpcodes |
+| `script.ts` | 1 | `script_call_opcode` — typed SCM inputs and typed output variables |
+| `helper.ts` | 1 | `sdk_lookup` — generated enum/model registry |
 
-### Escaping the tool surface
+Notes:
 
-Anything not wrapped is still reachable:
-
-```
-sdk_lookup({ category: "vehicles", query: "infernus" })   # → 411
-script_call_opcode({ opcode: 0x0107, types: "int", values: "8" })   # SET_WEATHER rainy
-```
-
-`script_call_opcode` runs raw SCM commands, so the whole game script API is in reach without waiting for a tool wrapper.
+- `screenshot` / `frame_capture` return both MCP image content and the PNG path.
+- `plugin_unload` / `plugin_reload` confirm the module is actually gone after `FreeLibrary`; if a reference count or callback keeps it loaded they fail with `MODULE_STILL_LOADED`.
+- `script_call_opcode` rejects unknown argument types, bounds-checks its buffer, and returns outputs, e.g. `{ opcode: "0x01BD", outputs: ["int"] }`.
+- `call_function` only accepts signatures verified against the 1.0 US exe and listed in the bridge registry; pass `list: true` to enumerate.
+- `audio_set_radio` uses gta-reversed `eRadioID` (0=emergency, 1=Playback FM, ..., 13=OFF); weather and stat IDs come from `data/registry.json`.
 
 ---
 
-## Plugin development
+## Plugin test harness
 
-### Loop
-
-```
-game_state                                              # must be in_game
-plugin_unload({ pluginName: "myplugin.asi" })
-# msbuild /p:Configuration=Release /p:Platform=Win32
-plugin_load({ path: "myplugin.asi" })
-plugin_log_read({ pluginName: "myplugin.asi", clear: true })
-screenshot
-```
-
-Or, when the build lands somewhere else and the module name stays stable:
-
-```
-plugin_reload({ pluginName: "myplugin.asi", path: "C:/build/myplugin.asi" })
-```
-
-### Hot reload gotchas
-
-- **File lock.** Windows locks a loaded DLL against writes. `plugin_reload` to the *same* path can't work if the build failed mid-write — unload first, build, then load. Building to a scratch dir and reloading from there avoids the issue entirely.
-- **No rollback.** Unload happens before load. A broken build leaves the feature gone, not the old version running. Read the error: `126` = missing dependency, `193` = wrong architecture (must be **Win32 x86**), `998` = bad path.
-- **Verify it actually reloaded.** If your refcount is >1, `FreeLibrary` drops a count and `LoadLibraryA` returns the *existing* module — stale code, silently. Compare the returned `handle` to the previous one.
-- **Freeing a hooked plugin crashes.** Revert every `injector::` patch and unregister every `Events::` handler before unload. `debug_bridge.asi` cannot protect you from a jump into freed memory.
-- **Bridge can't reload itself.** Restart the game to update `debug_bridge.asi`.
-
-### Plugin-side requirements
+`sdk/gta_mcp_test.h` provides the plugin-side contract:
 
 ```cpp
-// 1. Log buffer for plugin_log_read
-extern "C" __declspec(dllexport) char GtaMcpDebugLog[4096] = {};
-extern "C" __declspec(dllexport) int  GtaMcpDebugLen = 0;
+#include <gta_mcp_test.h>
 
-// 2. Unload export — bridge calls this before FreeLibrary
-extern "C" __declspec(dllexport) void GtaMcpUnload() {
-    Events::gameProcessEvent -= myHandler;
-    Events::drawingEvent     -= myDraw;
-    patch::NopRestore(/* ... */);
-}
+// After including declarations once, configure the manifest in one TU:
+static const GtaMcpPatchEntry kPatches[] = {
+    { 0x558E40, 5, "CStats::GetStatValue inline hook" },
+};
+
+#define GTA_MCP_TEST_IMPLEMENTATION
+#define GTA_MCP_MANIFEST_NAME "myplugin.asi"
+#define GTA_MCP_MANIFEST_PATCHES kPatches
+#define GTA_MCP_MANIFEST_PATCH_COUNT 1
+#include <gta_mcp_test.h>
+
+// In the plugin ctor:
+enum : unsigned int { HOOK_TICK = 0x4501 };
+Events::gameProcessEvent.AddAfterAtId(HOOK_TICK, OnTick);
+GTA_MCP_HIT("onTick");
+GTA_MCP_ASSERT(condition, "failure message");
+GTA_MCP_LOG("value=%d", value);
+GTA_MCP_SET_UNLOAD([] {
+    Events::gameProcessEvent.RemoveAfterById(HOOK_TICK);
+    // restore every hook/patch here
+});
 ```
 
-The bridge also accepts `PluginUnload` and `OnUnload` as fallback names. Log writes go through the exported buffer, so `GtaMcpDebugLen` must track the byte count.
+Exports added by the header: `GtaMcpGetManifest`, `GtaMcpTestStatus`, `GtaMcpTestReset`, `GtaMcpUnload`. `plugin_test_status` returns the manifest, hit counters, assertion pass/fail log, and a log with an explicit truncation flag (old `GtaMcpDebugLog` / `GtaMcpDebugLen` is still supported, with negative lengths rejected).
 
-Log is capped at 4096 bytes; `clear: true` zeroes it.
+See `examples/test_plugin/` for a complete plugin that hooks `CStats::GetStatValue`, reports hits, and restores bytes on unload.
+
+### Recommended plugin workflow
+
+```text
+game_state
+plugin_test_status({ pluginName: "myplugin.asi", reset: true })
+plugin_load({ path: "mcp_plugins/myplugin.asi" })      # keep test plugins out of the top-level game folder
+run_tests({ file: "plugin_test_plugin.json" })
+hook_inspect({ address: 0x558E40 })
+conflict_check({ addresses: [0x558E40] })
+plugin_unload({ pluginName: "myplugin.asi" })
+hook_inspect({ address: 0x558E40 })                     # restoredToOriginal should be true
+```
+
+Build test plugins to a subfolder (e.g. `mcp_plugins/`) so the ASI loader does not auto-load them at startup and inflate reference counts.
 
 ---
 
-## Build the bridge from source
+## Scenarios
 
-Needs **Visual Studio 2022** (v145 toolset) and a [plugin-sdk](https://github.com/DK22Pac/plugin-sdk) checkout.
+Declarative scenarios live in `scenarios/*.json`. A scenario has optional `setup`, `steps` and `cleanup`; each step is one of:
+
+`command`, `assert_state`, `wait_until`, `wait_frames`, `step_frames`, `screenshot`, `save_load`, `plugin_load`, `plugin_reload`, `plugin_unload`, `key_tap`, `pad_input`, `call_function`, `expect_error`.
+
+`run_tests` runs one or more scenarios and returns per-step pass/fail logs, screenshot paths/image content, and the crash report/dump path if the game crashed. Cleanup always runs unless the process is gone.
+
+Included scenarios: `smoke.json`, `plugin_test_plugin.json`, `save_load.json`, `edge_errors.json`, `edge_input_lifecycle.json`.
+
+---
+
+## Build the bridge and plugin SDK dependency
+
+Needs **Visual Studio 2022+** with `v145` toolset and the Dryxio plugin-sdk fork, pinned to commit `b55e89b3`:
 
 ```bash
-# plugin-sdk must be a sibling of this repo, or point the env var at it
-git clone https://github.com/DK22Pac/plugin-sdk ../plugin-sdk-sa
+git clone https://github.com/Dryxio/plugin-sdk-sa ../plugin-sdk-sa
+git -C ../plugin-sdk-sa checkout b55e89b3
 ```
 
-```bash
+```powershell
 # sibling layout (default)
 msbuild bridge/debug_bridge.vcxproj /p:Configuration=Release /p:Platform=Win32
 
-# custom plugin-sdk location
-set PLUGIN_SDK_ROOT=C:\dev\plugin-sdk
+# custom SDK location
+$env:PLUGIN_SDK_ROOT = "C:\dev\plugin-sdk-sa"
 msbuild bridge/debug_bridge.vcxproj /p:Configuration=Release /p:Platform=Win32
+
+# example test plugin
+msbuild examples/test_plugin/test_plugin.vcxproj /p:Configuration=Release /p:Platform=Win32
 ```
 
-Output: `bridge/Release/debug_bridge.asi`. Copy it to the game folder.
+Output: `bridge/Release/debug_bridge.asi`. `Platform=Win32` is mandatory.
 
-`Platform=Win32` is mandatory — GTA SA is 32-bit. An x64 build fails to load with error 193.
+Bridge sources: `bridge/Main.cpp`, `bridge/Harness.inl`, `bridge/generated_registry.h`, `bridge/third_party/json.hpp` (nlohmann/json 3.11.3).
+
+### Tests and CI
+
+```bash
+bun run typecheck
+bun test
+bun run gen-registry
+```
+
+CI runs the TypeScript typecheck and fake-bridge tests without the game (`.github/workflows/ci.yml`). The fake bridge implements the same v2 protocol and covers bad input, control characters, timeouts and disconnects.
 
 ### Debugging without the MCP layer
 
 ```bash
-bun tools/pipe-test.ts game_state
-bun tools/pipe-test.ts vehicle_spawn modelId=477 offsetX=0
-bun tools/pipe-test.ts player_teleport x=2495 y=-1687 z=13
+bun run tools/pipe-test.ts game_state
+bun run tools/pipe-test.ts player_teleport x=2495 y=-1687 z=13
+bun run tools/pipe-test.ts hook_inspect address=0x558E40 size=16
 ```
-
-Raw pipe client, no MCP. Useful when the server itself is suspect.
 
 ---
 
 ## Architecture
 
-```
-agent ──stdio MCP──> src/index.ts ──named pipe──> debug_bridge.asi ──> GTA SA
-                     (Bun/TS)      \\.\pipe\gtasa_mcp_bridge   (in-process, game thread)
+```text
+agent -> stdio MCP -> src/index.ts -> \\.\pipe\gtasa_mcp_<pid> -> debug_bridge.asi -> GTA SA
 ```
 
-- `src/pipe.ts` — pipe client, newline-delimited JSON, 20 s default timeout, 100 ms `game_state` cache
-- `src/process.ts` — launch/detect/kill, `mcp_debug.lock` sentinel
-- `src/config.ts` — path resolution
-- `src/tools/*.ts` — one file per domain, each exports a `register*Tools(server)`
-- `bridge/Main.cpp` — pipe server thread + all command handlers
+- `src/pipe.ts` — protocol v2 client, structured `BridgeError`, pending-call cleanup, process watcher (`GAME_CRASHED`), 100 ms state cache
+- `src/fake-bridge.ts` — in-process pipe server for CI
+- `src/process.ts` — launch/detect/kill by PID, sentinel files, crash-report reader
+- `src/registry.ts` + `data/registry.json` — single enum/ID source
+- `src/tools/*.ts` — one file per domain
+- `bridge/Main.cpp` — JSON/protocol, command handlers, pipe server, crash handler, headless patches
+- `bridge/Harness.inl` — input hooks, mutation/lifecycle state, manifests, hook inspection, call registry, conditions
+- `sdk/gta_mcp_test.h` — plugin-side manifest/test/unload header
+- `scenarios/` — declarative test scenarios
 
-**Threading.** Commands arrive on a pipe thread, get queued, and are drained inside `Events::gameProcessEvent` on the game thread — so handlers can touch game memory safely. Only `game_state` is answered off the pipe thread (it reads nothing that needs the game thread), which is why it responds during loading.
+**Threading.** Commands arrive on the pipe thread and are queued only while holding the queue mutex; handlers and `WriteFile` run without the mutex. `game_state` is answered on the pipe thread. Queue/watch/frame-wait expiry runs in the pipe thread so stale commands expire even in menus where `gameProcessEvent` does not fire. Responses are moved out under lock and written outside it.
 
 **Protocol.**
 
 ```jsonc
 // request
-{"id": 1, "cmd": "vehicle_spawn", "modelId": 411}
-// response
-{"id": 1, "ok": true, "data": {"handle": 12}}
-{"id": 1, "ok": false, "error": "..."}
+{"v":2,"id":1,"cmd":"vehicle_spawn","params":{"modelId":411}}
+// success
+{"v":2,"id":1,"ok":true,"data":{"handle":12}}
+// failure
+{"v":2,"id":1,"ok":false,"error":{"code":"BAD_HANDLE","message":"...","details":null}}
 ```
 
-Commands queue while not `in_game`, with a 15 s TTL. Failures surface as `ok: false`, never fabricated data.
+Error codes include `NOT_IN_GAME`, `BAD_ARGUMENT`, `BAD_HANDLE`, `TIMEOUT`, `GAME_CRASHED`, `GAME_FAULT`, `MODULE_NOT_LOADED`, `MODULE_STILL_LOADED`, `LOAD_FAILED`, `UNLOAD_FAILED`, `SAVE_INVALID`, `CAPTURE_FAILED`, `DEVICE_LOST`.
 
 ---
 
@@ -279,26 +271,15 @@ Commands queue while not `in_game`, with a 15 s TTL. Failures surface as `ok: fa
 | Variable | Default | Purpose |
 |---|---|---|
 | `GTASA_PATH` | (registry) | Game directory |
+| `GTASA_PID` | (auto) | Target a specific `gta_sa.exe` process |
+| `GTASA_HEADLESS` | `1` | Default for `game_launch`; `0` = visible/audible |
 | `GTASA_PIPE_TIMEOUT` | `5000` | Pipe connect timeout (ms) |
-| `GTASA_LAUNCH_WAIT` | `15000` | Max wait for process to appear (ms) |
+| `GTASA_IDLE_KILL_MINUTES` | `15` | Close server-spawned game after idle minutes; `0` disables |
+| `GTASA_AUTO_KILL` | `1` | Auto-close spawned game on idle, stale-orphan startup, and server exit; `0` disables |
 | `PLUGIN_SDK_ROOT` | `../plugin-sdk-sa` | plugin-sdk location, build time only |
 
 ---
 
-## Troubleshooting
+## Limits
 
-| Symptom | Cause |
-|---|---|
-| `Pipe connect timeout` | Bridge not loaded, `mcp_debug.lock` missing, or game not started via `game_launch` |
-| `queued command expired waiting for gameplay (15s)` | Scene isn't `in_game` — check `game_state` |
-| `LoadLibrary failed with error 193` | Plugin built x64; rebuild `Platform=Win32` |
-| `LoadLibrary failed with error 126` | Missing dependency DLL next to the plugin |
-| `cannot reload debug_bridge.asi itself` | By design — restart the game |
-| `GtaMcpDebugLog/GtaMcpDebugLen not exported` | Add both exports to your plugin |
-| `game_launch` says already running | A stale `gta_sa.exe` is alive; `game_kill` first |
-
----
-
-## License
-
-MIT
+This harness cannot prove a plugin is bug-free. Visual quality, feel, timing races, and other people's mod setups still need manual testing. Full isolation fallback: run the game in a VM or on a second PC.

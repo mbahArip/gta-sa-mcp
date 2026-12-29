@@ -1,11 +1,8 @@
-// Direct pipe test client — mirrors src/pipe.ts protocol without the MCP layer.
+// Direct pipe test client using the same v2 protocol as src/pipe.ts.
 // Usage: bun tools/pipe-test.ts <cmd> [key=value ...]
-//   bun tools/pipe-test.ts game_state
-//   bun tools/pipe-test.ts vehicle_spawn modelId=477 offsetX=0
+import { BridgeError, configurePipe, disconnect, send, setPipeForPid } from "../src/pipe.ts";
+import { findGamePid } from "../src/process.ts";
 
-const net = require("node:net");
-
-const PIPE_NAME = "\\\\.\\pipe\\gtasa_mcp_bridge";
 const [cmd, ...pairs] = process.argv.slice(2);
 if (!cmd) {
   console.error("usage: bun tools/pipe-test.ts <cmd> [key=value ...]");
@@ -18,34 +15,38 @@ for (const pair of pairs) {
   if (eq === -1) { console.error(`bad pair: ${pair}`); process.exit(1); }
   const key = pair.slice(0, eq);
   const raw = pair.slice(eq + 1);
-  params[key] = raw === "true" ? true
-    : raw === "false" ? false
-    : raw !== "" && !Number.isNaN(Number(raw)) ? Number(raw)
-    : raw;
+  if (raw === "true") params[key] = true;
+  else if (raw === "false") params[key] = false;
+  else if (raw.startsWith("[") || raw.startsWith("{")) {
+    try {
+      params[key] = JSON.parse(raw) as number | boolean | string;
+    } catch {
+      params[key] = raw;
+    }
+  }
+  else if (raw !== "" && !Number.isNaN(Number(raw))) params[key] = Number(raw);
+  else params[key] = raw;
 }
 
-const msg = JSON.stringify({ id: 1, cmd, ...params }) + "\n";
-const sock = net.connect(PIPE_NAME);
+const pid = await findGamePid();
+if (pid === null) {
+  console.error("GTA SA process not found");
+  process.exit(1);
+}
+configurePipe({ pollState: false });
+setPipeForPid(pid);
 
-sock.on("connect", () => sock.write(msg));
-
-let buf = "";
-sock.on("data", (d: Buffer) => {
-  buf += d.toString("utf8");
-  const idx = buf.indexOf("\n");
-  if (idx !== -1) {
-    console.log(buf.slice(0, idx).trim());
-    sock.destroy();
-    process.exit(0);
+try {
+  const result = await send(cmd, params, 30000);
+  console.log(JSON.stringify(result, null, 2));
+  disconnect();
+  process.exit(0);
+} catch (error) {
+  if (error instanceof BridgeError) {
+    console.error(JSON.stringify({ ok: false, code: error.code, message: error.message, details: error.details ?? null }));
+  } else {
+    console.error(error);
   }
-});
-
-sock.on("error", (e: Error) => {
-  console.error("ERR", e.message);
+  disconnect();
   process.exit(1);
-});
-
-setTimeout(() => {
-  console.error("timeout waiting for response");
-  process.exit(1);
-}, 45000);
+}

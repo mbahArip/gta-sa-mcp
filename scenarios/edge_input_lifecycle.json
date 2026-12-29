@@ -1,0 +1,10 @@
+{
+  "name": "lifecycle-and-input",
+  "description": "Observe lifecycle events, virtual pad input and key injection; used as a reset-friendly smoke test.",
+  "steps": [
+    { "action": "command", "cmd": "lifecycle_get", "params": { "clear": false } },
+    { "action": "pad_input", "frames": 5, "buttons": ["up"] },
+    { "action": "key_tap", "keyCode": 9, "frames": 2 },
+    { "action": "command", "cmd": "lifecycle_get", "params": { "clear": false } }
+  ]
+}

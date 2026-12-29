@@ -1,24 +1,92 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
 import * as proc from "../process.ts";
-import { isConnected, ensureConnected, disconnect, send, getCachedGameState } from "../pipe.ts";
+import { BridgeError, isConnected, ensureConnected, disconnect, send, getCachedGameState, setPipeForPid, touchActivity } from "../pipe.ts";
 import type { Config } from "../config.ts";
+
+function errorText(error: unknown): string {
+  if (error instanceof BridgeError) {
+    return JSON.stringify({ ok: false, code: error.code, message: error.message, details: error.details ?? null }, null, 2);
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+function failureResult(error: unknown) {
+  const payload = error instanceof BridgeError
+    ? { ok: false, code: error.code, message: error.message, details: error.details ?? null }
+    : { ok: false, code: "INTERNAL", message: error instanceof Error ? error.message : String(error) };
+  return { isError: true as const, content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }] };
+}
+
+export async function captureFrame(cfg: Config): Promise<{
+  content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>;
+}> {
+  const tempDir = process.env["TEMP"] ?? "C:\\Windows\\Temp";
+  const outPath = join(tempDir, `gta-sa-mcp-shot-${Date.now()}.png`);
+  try {
+    const data = await send<{ path?: string; width?: number; height?: number }>("screenshot", { path: outPath }, 25000);
+    const filePath = data.path ?? outPath;
+    if (!existsSync(filePath)) {
+      return { content: [{ type: "text", text: `Screenshot capture returned no file at ${filePath}` }] };
+    }
+    const base64 = readFileSync(filePath).toString("base64");
+    try {
+      const shots = readdirSync(tempDir)
+        .filter((name) => name.startsWith("gta-sa-mcp-shot-") && name.endsWith(".png"))
+        .map((name) => ({ path: join(tempDir, name), mtimeMs: statSync(join(tempDir, name)).mtimeMs }))
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      for (const shot of shots.slice(10)) rmSync(shot.path);
+    } catch (error) {
+      console.error("screenshot prune failed:", error);
+    }
+    return {
+      content: [
+        { type: "image", data: base64, mimeType: "image/png" },
+        { type: "text", text: JSON.stringify({ path: filePath, width: data.width, height: data.height }, null, 2) },
+      ],
+    };
+  } catch (error) {
+    return { content: [{ type: "text", text: `Screenshot failed: ${errorText(error)}` }] };
+  }
+}
 
 export function registerGameTools(server: McpServer, cfg: Config) {
   server.tool(
     "game_launch",
-    "Launch GTA SA with debug bridge active. Creates mcp_debug.lock, spawns gta_sa.exe, waits for pipe connection.",
-    {},
-    async () => {
-      if (await proc.isGameRunning()) {
-        return { content: [{ type: "text", text: "GTA SA is already running." }] };
+    "Launch GTA SA with debug bridge active. Creates mcp_debug.lock, spawns gta_sa.exe, waits for pipe connection. Launches headless (hidden window, muted, input-isolated, no focus steal) by default; pass headless=false for a normal windowed launch.",
+    {
+      headless: z.boolean().optional().describe("Run hidden + muted + input-isolated with no focus steal (default true)"),
+    },
+    async ({ headless }) => {
+      touchActivity();
+      const existingPid = await proc.findGamePid(cfg);
+      if (existingPid !== null) {
+        setPipeForPid(existingPid);
+        const cached = getCachedGameState(5000);
+        if (cached) {
+          return { content: [{ type: "text", text: JSON.stringify({ running: true, pid: existingPid, bridgeConnected: true, state: cached }, null, 2) }] };
+        }
+        try {
+          await ensureConnected(cfg.pipeTimeout);
+          return { content: [{ type: "text", text: `GTA SA is already running (pid ${existingPid}) and bridge connected.` }] };
+        } catch (error) {
+          return { content: [{ type: "text", text: `GTA SA is already running but bridge not connected: ${errorText(error)}` }] };
+        }
       }
-      await proc.launchGame(cfg, cfg.launchWaitMs);
+      const isHeadless = headless ?? cfg.headless;
+      try {
+        const pid = await proc.launchGame(cfg, isHeadless);
+        setPipeForPid(pid);
+      } catch (error) {
+        return { content: [{ type: "text", text: errorText(error) }] };
+      }
       try {
         await ensureConnected(cfg.pipeTimeout);
-        return { content: [{ type: "text", text: "GTA SA launched and bridge connected." }] };
-      } catch {
-        return { content: [{ type: "text", text: "GTA SA launched but bridge not yet connected — game may still be loading. Try game_status in a moment." }] };
+        return { content: [{ type: "text", text: `GTA SA launched${isHeadless ? " (headless)" : ""} and bridge connected.` }] };
+      } catch (error) {
+        return { content: [{ type: "text", text: `GTA SA launched but bridge not yet connected: ${errorText(error)}` }] };
       }
     }
   );
@@ -28,7 +96,10 @@ export function registerGameTools(server: McpServer, cfg: Config) {
     "Check if GTA SA is running, whether the debug bridge is connected, and the current scene (from the 100ms state cache).",
     {},
     async () => {
-      const running = await proc.isGameRunning();
+      touchActivity();
+      const pid = await proc.findGamePid(cfg);
+      const running = pid !== null;
+      if (pid !== null) setPipeForPid(pid);
       let bridgeConnected = false;
       if (running && !isConnected()) {
         try { await ensureConnected(1000); bridgeConnected = true; } catch { /* not ready */ }
@@ -39,7 +110,7 @@ export function registerGameTools(server: McpServer, cfg: Config) {
       return {
         content: [{
           type: "text",
-          text: JSON.stringify({ running, bridgeConnected, state }, null, 2),
+          text: JSON.stringify({ running, pid, bridgeConnected, state }, null, 2),
         }],
       };
     }
@@ -50,20 +121,21 @@ export function registerGameTools(server: McpServer, cfg: Config) {
     "Detect the game's current scene: loading (splash/intro), menu, paused, cutscene, or in_game. Served from the 100ms state cache when fresh — use it to know whether gameplay commands can run.",
     {},
     async () => {
+      touchActivity();
       const cached = getCachedGameState();
       if (cached) {
         return { content: [{ type: "text", text: JSON.stringify({ ...cached, cached: true }, null, 2) }] };
       }
       if (!isConnected()) {
-        try { await ensureConnected(2000); } catch {
-          return { content: [{ type: "text", text: "Bridge not connected." }] };
+        try { await ensureConnected(2000); } catch (error) {
+          return { content: [{ type: "text", text: `Bridge not connected: ${errorText(error)}` }] };
         }
       }
       try {
         const state = await send("game_state", {}, 2000);
         return { content: [{ type: "text", text: JSON.stringify(state, null, 2) }] };
-      } catch (e) {
-        return { content: [{ type: "text", text: `Bridge not responding: ${e instanceof Error ? e.message : String(e)}` }] };
+      } catch (error) {
+        return { content: [{ type: "text", text: `Bridge not responding: ${errorText(error)}` }] };
       }
     }
   );
@@ -94,74 +166,49 @@ export function registerGameTools(server: McpServer, cfg: Config) {
       ]).describe("Cheat code name to activate"),
     },
     async ({ cheat }) => {
-      const data = await send("game_cheat", { cheat });
-      return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+      try {
+        const data = await send("game_cheat", { cheat });
+        return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return failureResult(error);
+      }
     }
   );
 
   server.tool(
     "key_tap",
-    "Simulate a keyboard key press inside the game for N frames — tests plugin hotkey handlers without touching the real keyboard.",
+    "Inject a keyboard key press inside the game process for N frames — covers window messages, CPad keyboard state, GetAsyncKeyState, GetKeyState and GetKeyboardState without touching the real keyboard.",
     {
       keyCode: z.number().int().min(1).max(255).describe("Windows VK_ code (e.g. 0x70=VK_F1, 0x31='1', 0x09=VK_TAB)"),
-      frames:  z.number().int().min(1).max(60).optional().describe("Frames to hold the key down (default 2)"),
+      frames:  z.number().int().min(1).max(600).optional().describe("Frames to hold the key down (default 2)"),
     },
     async ({ keyCode, frames }) => {
-      const data = await send("key_tap", { keyCode, frames: frames ?? 2 });
-      return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+      try {
+        const data = await send("key_tap", { keyCode, frames: frames ?? 2 });
+        return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
+      } catch (error) {
+        return failureResult(error);
+      }
     }
   );
 
   server.tool(
     "screenshot",
-    "Capture the GTA SA window to a PNG and return the file path — lets you visually inspect plugin effects.",
+    "Capture the GTA SA frame in-process from the D3D9 back buffer (no window flash, includes HUD) and return both a PNG file path and MCP image content.",
     {},
-    async () => {
-      const ts = Date.now();
-      const outPath = `${process.env["TEMP"] ?? "C:\\Temp"}\\gta-sa-mcp-shot-${ts}.png`;
-      const script = `
-Add-Type -AssemblyName System.Drawing
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public class W {
-  [DllImport("user32.dll")] public static extern IntPtr FindWindow(string c, string t);
-  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
-  public struct RECT { public int Left, Top, Right, Bottom; }
-}
-"@
-$proc = Get-Process gta_sa -ErrorAction Stop
-$h = $proc.MainWindowHandle
-if ($h -eq [IntPtr]::Zero) { Write-Output "ERROR window not found"; exit 1 }
-$r = New-Object W+RECT
-[void][W]::GetWindowRect($h, [ref]$r)
-$w = $r.Right - $r.Left; $ht = $r.Bottom - $r.Top
-if ($w -le 0 -or $ht -le 0) { Write-Output "ERROR invalid window size"; exit 1 }
-$bmp = New-Object System.Drawing.Bitmap($w, $ht)
-$g = [System.Drawing.Graphics]::FromImage($bmp)
-$g.CopyFromScreen($r.Left, $r.Top, 0, 0, $bmp.Size)
-$bmp.Save("${outPath}", [System.Drawing.Imaging.ImageFormat]::Png)
-$g.Dispose(); $bmp.Dispose()
-Write-Output "OK"
-`;
-      const procCmd = Bun.spawn(["powershell", "-NoProfile", "-Command", script], { stdout: "pipe", stderr: "pipe" });
-      await procCmd.exited;
-      const out = (await new Response(procCmd.stdout).text()).trim();
-      if (out !== "OK") {
-        return { content: [{ type: "text", text: `Screenshot failed: ${out}` }] };
-      }
-      return { content: [{ type: "text", text: outPath }] };
-    }
+    async () => captureFrame(cfg)
   );
 
   server.tool(
     "game_kill",
-    "Kill GTA SA process and remove the sentinel file.",
+    "Kill GTA SA process and remove the sentinel/lock files.",
     {},
     async () => {
+      touchActivity();
       disconnect();
+      setPipeForPid(null);
       await proc.killGame(cfg);
-      return { content: [{ type: "text", text: "GTA SA killed and sentinel removed." }] };
+      return { content: [{ type: "text", text: "GTA SA killed and sentinels removed." }] };
     }
   );
 }

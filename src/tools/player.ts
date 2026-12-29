@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { send } from "../pipe.ts";
+import { describeEnum } from "../registry.ts";
 
 export function registerPlayerTools(server: McpServer) {
   server.tool(
@@ -107,9 +108,9 @@ export function registerPlayerTools(server: McpServer) {
 
   server.tool(
     "player_set_stat",
-    "Set CJ stat value (eStats ID e.g. 21=Fat, 23=Muscle, 225=Max Health, 24=Max Stamina, 160=Driving Skill).",
+    `Set CJ stat value. eStats IDs: ${describeEnum("stats")}.`,
     {
-      statId: z.number().int().min(0).max(350).describe("eStats enum index (see sdk_lookup for stat IDs)"),
+      statId: z.number().int().min(0).max(350).describe("eStats enum index (see sdk_lookup stats)"),
       value:  z.number().describe("New stat value (usually 0.0 to 1000.0)"),
     },
     async ({ statId, value }) => {

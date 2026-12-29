@@ -17,7 +17,7 @@ export function registerPluginTools(server: McpServer) {
 
   server.tool(
     "plugin_unload",
-    "Unload a previously loaded plugin module from the GTA SA process. Make sure the plugin cleaned its hooks/events before unloading.",
+    "Unload a previously loaded plugin module from the GTA SA process and verify the module is actually gone. Make sure the plugin cleaned its hooks/events before unloading.",
     {
       pluginName: z.string().describe("Module filename (e.g. 'myplugin.asi')"),
     },
@@ -45,7 +45,7 @@ export function registerPluginTools(server: McpServer) {
 
   server.tool(
     "plugin_log_read",
-    "Read the debug log exported by a loaded .asi plugin. Plugin must export 'GtaMcpDebugLog' (char[]) and 'GtaMcpDebugLen' (int).",
+    "Read the debug log exported by a loaded .asi plugin. Plugin must export 'GtaMcpDebugLog' (char[]) and 'GtaMcpDebugLen' (int). Negative lengths are rejected; output reports truncation. Prefer plugin_test_status for the structured test header log.",
     {
       pluginName: z.string().describe("ASI filename e.g. 'myplugin.asi'"),
       clear:      z.boolean().optional().describe("Clear the log buffer after reading (default false)"),

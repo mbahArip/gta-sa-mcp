@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { send } from "../pipe.ts";
+import { describeEnum } from "../registry.ts";
 
 export function registerAudioTools(server: McpServer) {
   server.tool(
@@ -18,9 +19,9 @@ export function registerAudioTools(server: McpServer) {
 
   server.tool(
     "audio_set_radio",
-    "Switch radio station by station ID (0=Playback FM, 1=K Rose, 2=K-DST, 3=Bounce FM, 4=SF-UR, 5=Radio Los Santos, 6=Radio X, 7=CSR, 8=K-JAH, 9=Master Sounds, 10=WCTR, 12=Radio Off).",
+    `Switch radio station by gta-reversed eRadioID: ${describeEnum("radio")}.`,
     {
-      stationId: z.number().int().min(0).max(12).describe("Radio station ID (0–12, 12=OFF)"),
+      stationId: z.number().int().min(0).max(13).describe("Radio station ID (0–13, 13=OFF)"),
     },
     async ({ stationId }) => {
       const data = await send("audio_set_radio", { stationId });

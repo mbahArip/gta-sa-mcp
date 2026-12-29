@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { send } from "../pipe.ts";
+import { describeEnum } from "../registry.ts";
 
 export function registerWorldTools(server: McpServer) {
   server.tool(
@@ -28,9 +29,9 @@ export function registerWorldTools(server: McpServer) {
 
   server.tool(
     "world_set_weather",
-    "Set weather by ID (0=sunny, 1=cloudy, 2=rainy, 3=foggy, 4=extra sunny, 7=hurricane, 8=underwater, 9=extra colours, 10=sandstorm, 11=foggy cloudy).",
+    `Set weather by eWeatherType ID: ${describeEnum("weather")}.`,
     {
-      weatherId: z.number().int().min(0).max(45).describe("Weather ID (0–45)"),
+      weatherId: z.number().int().min(0).max(20).describe("Weather ID (0–20)"),
     },
     async ({ weatherId }) => {
       const data = await send("world_set_weather", { weatherId });

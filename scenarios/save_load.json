@@ -1,0 +1,10 @@
+{
+  "name": "save-load-slot-0",
+  "description": "Load save slot 0 through the full restart sequence and observe gameplay after reload.",
+  "steps": [
+    { "action": "save_load", "slot": 0 },
+    { "action": "wait_frames", "frames": 10 },
+    { "action": "assert_state", "condition": { "path": "player.health", "op": "gte", "value": 0 } },
+    { "action": "assert_state", "condition": { "path": "player.x", "op": "exists" } }
+  ]
+}

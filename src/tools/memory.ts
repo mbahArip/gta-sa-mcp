@@ -19,11 +19,11 @@ export function registerMemoryTools(server: McpServer) {
 
   server.tool(
     "memory_write",
-    "Write raw bytes to a GTA SA memory address. Use with care.",
+    "Write bytes to a GTA SA memory address, including read-only code pages (VirtualProtect covers the full write length). Use with care.",
     {
       address: z.number().int().describe("SA 1.0 US address"),
       type:    z.enum(["int32", "float", "bytes"]).describe("Value type"),
-      value:   z.union([z.number(), z.string()]).describe("Value to write (bytes as hex string e.g. '90 90 90')"),
+      value:   z.union([z.number(), z.string()]).describe("Value to write (bytes as hex string e.g. '90 90 90', 1–256 bytes)"),
     },
     async ({ address, type, value }) => {
       const data = await send("memory_write", { address, type, value });

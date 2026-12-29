@@ -1,0 +1,19 @@
+{
+  "name": "test-plugin-harness",
+  "description": "Load the test plugin, verify the hook runs and changes behavior, then unload cleanly.",
+  "setup": [
+    { "action": "plugin_load", "path": "mcp_plugins\\test_plugin.asi" },
+    { "action": "command", "cmd": "plugin_test_status", "params": { "pluginName": "test_plugin.asi", "reset": true } }
+  ],
+  "steps": [
+    { "action": "wait_frames", "frames": 30 },
+    { "action": "assert_state", "condition": { "path": "plugin.hit.gameProcess", "op": "gte", "value": 1, "pluginName": "test_plugin.asi" } },
+    { "action": "call_function", "name": "CStats::GetStatValue", "args": [21] },
+    { "action": "assert_state", "condition": { "path": "plugin.hit.GetStatValue", "op": "gte", "value": 1, "pluginName": "test_plugin.asi" } },
+    { "action": "command", "cmd": "hook_inspect", "params": { "address": 5606976, "size": 16 } }
+  ],
+  "cleanup": [
+    { "action": "plugin_unload", "pluginName": "test_plugin.asi" },
+    { "action": "command", "cmd": "hook_inspect", "params": { "address": 5606976, "size": 16 } }
+  ]
+}
