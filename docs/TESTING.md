@@ -1,13 +1,14 @@
 # Testing Plugins
 
-`sdk/gta_mcp_test.h` provides the plugin-side contract for manifests, hit counters, assertions, logs and safe hot-unload. A complete example lives in [`examples/test_plugin/`](../examples/test_plugin/).
+`sdk/gta_mcp_test.h` is the plugin-side contract for manifests, hit counters, assertions, logs and safe hot-unload. [`examples/test_plugin/`](../examples/test_plugin/) is a complete working plugin that hooks `CStats::GetStatValue`, reports hits and restores the original bytes on unload.
 
 ## Plugin test header
+
+Include the header once for declarations, then define the manifest and implementation in one translation unit:
 
 ```cpp
 #include <gta_mcp_test.h>
 
-// After including declarations once, configure the manifest in one TU:
 static const GtaMcpPatchEntry kPatches[] = {
     { 0x558E40, 5, "CStats::GetStatValue inline hook" },
 };
@@ -18,7 +19,7 @@ static const GtaMcpPatchEntry kPatches[] = {
 #define GTA_MCP_MANIFEST_PATCH_COUNT 1
 #include <gta_mcp_test.h>
 
-// In the plugin ctor:
+// In the plugin constructor:
 enum : unsigned int { HOOK_TICK = 0x4501 };
 Events::gameProcessEvent.AddAfterAtId(HOOK_TICK, OnTick);
 GTA_MCP_HIT("onTick");
@@ -26,18 +27,18 @@ GTA_MCP_ASSERT(condition, "failure message");
 GTA_MCP_LOG("value=%d", value);
 GTA_MCP_SET_UNLOAD([] {
     Events::gameProcessEvent.RemoveAfterById(HOOK_TICK);
-    // restore every hook/patch here
+    // restore every hook and patch here
 });
 ```
 
-Exports added by the header: `GtaMcpGetManifest`, `GtaMcpTestStatus`, `GtaMcpTestReset`, `GtaMcpUnload`. `plugin_test_status` returns the manifest, hit counters, assertion pass/fail log, and a log with an explicit truncation flag (old `GtaMcpDebugLog` / `GtaMcpDebugLen` is still supported, with negative lengths rejected).
+The header exports `GtaMcpGetManifest`, `GtaMcpTestStatus`, `GtaMcpTestReset` and `GtaMcpUnload`. `plugin_test_status` returns the manifest, hit counters, assertion results and a log with an explicit truncation flag. The old `GtaMcpDebugLog` / `GtaMcpDebugLen` pair is still read by `plugin_log_read`; negative lengths are rejected.
 
 ## Recommended workflow
 
 ```text
 game_state
-plugin_test_status({ pluginName: "myplugin.asi", reset: true })
 plugin_load({ path: "mcp_plugins/myplugin.asi" })      # keep test plugins out of the top-level game folder
+plugin_test_status({ pluginName: "myplugin.asi", reset: true })
 run_tests({ file: "plugin_test_plugin.json" })
 hook_inspect({ address: 0x558E40 })
 conflict_check({ addresses: [0x558E40] })
@@ -45,7 +46,41 @@ plugin_unload({ pluginName: "myplugin.asi" })
 hook_inspect({ address: 0x558E40 })                     # restoredToOriginal should be true
 ```
 
-Build test plugins to a subfolder (e.g. `mcp_plugins/`) so the ASI loader does not auto-load them at startup and inflate reference counts.
+Build test plugins into a subfolder such as `mcp_plugins/` so the ASI loader does not auto-load them at startup and hold extra references to the module.
+
+## Hot reload
+
+`plugin_reload` swaps a loaded plugin for a fresh build without restarting GTA SA. It unloads the old module, verifies the module is gone from memory, then loads the new file:
+
+1. The bridge calls the module's unload export: `GtaMcpUnload` (from the test header), or `PluginUnload` / `OnUnload` if the first is missing.
+2. It calls `FreeLibrary` and checks `GetModuleHandleA(moduleName)` after a short wait.
+3. If the module is still mapped, it fails with `MODULE_STILL_LOADED` and does not load the replacement. On success it loads the new path with `LoadLibraryA`.
+
+Load, unload and reload requests are queued on the pipe thread and run on the game thread from `drawingEvent`, not during `gameProcessEvent`. This avoids mutating plugin-sdk event lists while they are being iterated. `debug_bridge.asi` itself cannot be unloaded or reloaded; the bridge returns `BAD_ARGUMENT`.
+
+### Make a plugin hot-reloadable
+
+1. Include `sdk/gta_mcp_test.h` with `GTA_MCP_TEST_IMPLEMENTATION` in one translation unit so the module exports `GtaMcpUnload`.
+2. Register every event with an explicit ID (`AddAfterAtId`) and remove it in the unload callback (`RemoveAfterById`).
+3. Restore every byte patch and free every trampoline or allocation in the unload callback. `examples/test_plugin/Main.cpp` shows a manual inline-hook install and restore.
+4. Stop and join any threads, close handles, release device resources and undo WndProc subclasses before returning from the unload callback.
+5. Call `GTA_MCP_SET_UNLOAD` with the cleanup lambda, or export `GtaMcpUnload` yourself.
+6. Build to a path that is not currently loaded. For example, load the plugin from `mcp_plugins/myplugin.asi` and rebuild the project's `Release/myplugin.asi`, or call `plugin_unload` before rebuilding the loaded file. Windows keeps a loaded DLL locked for writing.
+
+### Reload loop
+
+1. Edit the plugin and build a fresh `.asi`.
+2. Call `plugin_reload({ pluginName: "myplugin.asi", path: "mcp_plugins/myplugin.asi" })`. `path` defaults to `pluginName`; relative paths resolve from the game directory.
+3. Verify the reload with `plugin_test_status({ pluginName: "myplugin.asi", reset: true })`, `hook_inspect`, `conflict_check`, or a `frame_capture`.
+
+To unload and load in separate steps, use `plugin_unload` then `plugin_load`.
+
+### When reload fails
+
+- **`MODULE_STILL_LOADED`**: `FreeLibrary` ran but the module stayed mapped. An event registration, callback, thread, WndProc subclass or other reference is still alive. Check the unload callback ran (`plugin_test_status` log or `debug_bridge.log`), remove the remaining reference, then try again. The replacement is not loaded while the old module is mapped.
+- **`UNLOAD_FAILED`**: the unload export raised an exception. Fix the cleanup path and relaunch the game; the old module may be partially torn down.
+- **`LOAD_FAILED`**: `LoadLibraryA` failed. Check the path, make sure the build is Win32 (`Platform=Win32`), and confirm the file was not locked by the previous build step.
+- **Crash during unload or load**: hot reload cannot recover a dead process. Read `crash_report` for the faulting module and address, fix the cleanup, and relaunch the game.
 
 ## Test scenarios
 
@@ -53,6 +88,6 @@ Declarative scenarios live in `scenarios/*.json`. A scenario has optional `setup
 
 `command`, `assert_state`, `wait_until`, `wait_frames`, `step_frames`, `screenshot`, `save_load`, `plugin_load`, `plugin_reload`, `plugin_unload`, `key_tap`, `pad_input`, `call_function`, `expect_error`.
 
-`run_tests` runs one or more scenarios and returns per-step pass/fail logs, screenshot paths/image content, and the crash report/dump path if the game crashed. Cleanup always runs unless the process is gone.
+`run_tests` runs one or more scenarios and returns per-step pass/fail logs, screenshot paths and image content, plus the crash report and dump path if the game crashed. Cleanup runs even after a failed step unless the process is gone.
 
 Included scenarios: `smoke.json`, `plugin_test_plugin.json`, `save_load.json`, `edge_errors.json`, `edge_input_lifecycle.json`, `edge_vehicles.json`.
