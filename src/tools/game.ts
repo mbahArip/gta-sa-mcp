@@ -1,9 +1,9 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 import * as proc from "../process.ts";
 import { BridgeError, isConnected, ensureConnected, disconnect, send, getCachedGameState, setPipeForPid, touchActivity } from "../pipe.ts";
+import { addEvent, ensureSession, nextCapturePath, writeSummary, writeVerboseLog } from "../session.ts";
 import type { Config } from "../config.ts";
 
 function errorText(error: unknown): string {
@@ -20,31 +20,26 @@ function failureResult(error: unknown) {
   return { isError: true as const, content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }] };
 }
 
-export async function captureFrame(cfg: Config): Promise<{
+export async function captureFrame(cfg: Config, label?: string): Promise<{
   content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }>;
 }> {
-  const tempDir = process.env["TEMP"] ?? "C:\\Windows\\Temp";
-  const outPath = join(tempDir, `gta-sa-mcp-shot-${Date.now()}.png`);
   try {
+    const session = ensureSession(cfg);
+    const target = nextCapturePath(session, label);
+    const outPath = target.absolute;
     const data = await send<{ path?: string; width?: number; height?: number }>("screenshot", { path: outPath }, 25000);
     const filePath = data.path ?? outPath;
     if (!existsSync(filePath)) {
       return { content: [{ type: "text", text: `Screenshot capture returned no file at ${filePath}` }] };
     }
     const base64 = readFileSync(filePath).toString("base64");
-    try {
-      const shots = readdirSync(tempDir)
-        .filter((name) => name.startsWith("gta-sa-mcp-shot-") && name.endsWith(".png"))
-        .map((name) => ({ path: join(tempDir, name), mtimeMs: statSync(join(tempDir, name)).mtimeMs }))
-        .sort((a, b) => b.mtimeMs - a.mtimeMs);
-      for (const shot of shots.slice(10)) rmSync(shot.path);
-    } catch (error) {
-      console.error("screenshot prune failed:", error);
-    }
+    addEvent(session, `screenshot saved: ${target.relative}`);
+    writeSummary(session);
+    writeVerboseLog(session);
     return {
       content: [
         { type: "image", data: base64, mimeType: "image/png" },
-        { type: "text", text: JSON.stringify({ path: filePath, width: data.width, height: data.height }, null, 2) },
+        { type: "text", text: JSON.stringify({ path: filePath, relative: target.relative, session: session.root, width: data.width, height: data.height }, null, 2) },
       ],
     };
   } catch (error) {

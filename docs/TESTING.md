@@ -48,6 +48,8 @@ hook_inspect({ address: 0x558E40 })                     # restoredToOriginal sho
 
 Build test plugins into a subfolder such as `mcp_plugins/` so the ASI loader does not auto-load them at startup and hold extra references to the module.
 
+Artifacts from a run go to `<game_path>/_debug/<mod_name>/<session_timestamp>/`: `plugin_load` and `plugin_reload` set `mod_name` from the plugin filename, so a typical plugin test lands under `_debug/myplugin/`. See [Session artifacts and video capture](#session-artifacts-and-video-capture).
+
 ## Hot reload
 
 `plugin_reload` swaps a loaded plugin for a fresh build without restarting GTA SA. It unloads the old module, verifies the module is gone from memory, then loads the new file:
@@ -82,12 +84,54 @@ To unload and load in separate steps, use `plugin_unload` then `plugin_load`.
 - **`LOAD_FAILED`**: `LoadLibraryA` failed. Check the path, make sure the build is Win32 (`Platform=Win32`), and confirm the file was not locked by the previous build step.
 - **Crash during unload or load**: hot reload cannot recover a dead process. Read `crash_report` for the faulting module and address, fix the cleanup, and relaunch the game.
 
+## Session artifacts and video capture
+
+Every session writes into `<game_path>/_debug/<mod_name>/<session_timestamp>/`:
+
+```text
+capture/shot-0001.png              screenshots, numbered with an optional label suffix
+clip/clip-0001.mp4 or .gif         finalized recordings
+clip/temp/frame-000001.jpg         temporary JPEG q95 frames while recording
+summary.md                         session summary and the latest run_tests result
+verbose.log                        server events and bridge log since session start
+```
+
+`mod_name` is set by `session_start({ modName })`, `plugin_load`, `plugin_reload` or `run_tests({ modName })`, and defaults to `adhoc`. The newest 5 sessions per mod are kept; older ones are pruned.
+
+### Screenshots
+
+`screenshot` and `frame_capture` capture the D3D9 back buffer on the Present hook and save the PNG into `capture/`. The MCP result still includes the image content; the text block adds `path`, `relative` and `session`.
+
+A screenshot taken before gameplay is fully loaded (for example during the new-game fade or intro skip) can be a black frame. Wait for `boot: gameplay reached` in `debug_bridge.log`, or a few seconds after `game_state` reports `in_game`, before capturing.
+
+### Recording clips
+
+```text
+video_start({ maxFrames: 600, fps: 60 })     # records every presented frame to clip/temp/
+video_status()                                # active flag, frame count, ffmpeg path
+video_stop({ format: "auto" })                # auto/mp4 via ffmpeg, gif fallback, or skip
+```
+
+- `video_start` writes every presented frame as JPEG q95 into `clip/temp/frame-NNNNNN.jpg`, up to `maxFrames` (default 3600, about 60 seconds at 60 fps). Encoding runs inside the render loop, so the game's frame rate can drop while recording; `video_stop` uses the measured capture rate so clip playback speed stays real-time.
+- `video_stop({ format })` accepts:
+  - `auto` (default) or `mp4`: encodes every frame to H.264 with ffmpeg.
+  - `gif`: builds an animated GIF from every 5th frame (every 10th above 600 frames), at most 480 px wide. Uses a built-in encoder and Windows PowerShell for scaling, no external tool.
+  - `skip`: deletes the temporary frames.
+- A successful encode verifies a non-empty output before removing `clip/temp/`. A failed encode or `FFMPEG_NOT_FOUND` keeps the frames, so you can retry with `video_stop({ format: "mp4" })`, fall back with `format: "gif"`, or discard with `format: "skip"`.
+- ffmpeg lookup order: `GTASA_FFMPEG`, `ffmpeg` on `PATH`, `tools/ffmpeg.exe`, `<game_path>/ffmpeg.exe`. When none is found, `video_stop` returns `FFMPEG_NOT_FOUND` with `install: "winget install --id Gyan.FFmpeg -e"` and `options: ["install", "gif", "skip"]`.
+
+### Summaries and logs
+
+`run_tests` writes `summary.md` (pass/fail per scenario and step, step details, screenshot and clip counts, crash report if any) and `verbose.log` (server events plus the bridge log lines written since session start) in the session folder. The `run_tests` response includes a `session` block with `root`, `summaryPath`, `verbosePath`, `captures` and `clips`.
+
 ## Test scenarios
 
 Declarative scenarios live in `scenarios/*.json`. A scenario has optional `setup`, `steps` and `cleanup`; each step is one of:
 
-`command`, `assert_state`, `wait_until`, `wait_frames`, `step_frames`, `screenshot`, `save_load`, `plugin_load`, `plugin_reload`, `plugin_unload`, `key_tap`, `pad_input`, `call_function`, `expect_error`.
+`command`, `assert_state`, `wait_until`, `wait_frames`, `step_frames`, `screenshot`, `record`, `stop_record`, `save_load`, `plugin_load`, `plugin_reload`, `plugin_unload`, `key_tap`, `pad_input`, `call_function`, `expect_error`.
 
-`run_tests` runs one or more scenarios and returns per-step pass/fail logs, screenshot paths and image content, plus the crash report and dump path if the game crashed. Cleanup runs even after a failed step unless the process is gone.
+`record` takes optional `maxFrames` and `fps`; `stop_record` takes optional `format` (`auto`, `mp4`, `gif`, `skip`) and fails the step with the returned error code when finalizing fails.
+
+`run_tests` runs one or more scenarios and returns per-step pass/fail logs, screenshot paths and image content, the session folder paths, plus the crash report and dump path if the game crashed. Cleanup runs even after a failed step unless the process is gone.
 
 Included scenarios: `smoke.json`, `plugin_test_plugin.json`, `save_load.json`, `edge_errors.json`, `edge_input_lifecycle.json`, `edge_vehicles.json`.

@@ -2,8 +2,9 @@
 
 MCP server and in-process bridge for testing GTA San Andreas 1.0 US ASI plugins from a coding agent. The agent can start the game headless, load and drive your plugin, inject input, read game state, capture frames and hot-reload the plugin in-process.
 
-- 85 tools across 12 modules; see [`docs/COMMANDS.md`](docs/COMMANDS.md)
+- 90 tools across 13 modules; see [`docs/COMMANDS.md`](docs/COMMANDS.md)
 - Headless by default: hidden window, muted audio, injected input, no focus steal, isolated cursor
+- Screenshots, full-frame video recording (`video_start`/`video_stop`) and test artifacts grouped per session under `_debug/<mod>/<timestamp>/`
 - Protocol v2 over a per-process named pipe (`\\.\pipe\gtasa_mcp_<pid>`)
 - Structured error codes, crash dumps and a declarative scenario runner
 - Plugin test header for manifests, hit counters, assertions, logs and safe unload
@@ -16,6 +17,7 @@ MCP server and in-process bridge for testing GTA San Andreas 1.0 US ASI plugins 
 - An ASI Loader in the game folder, such as [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases)
 - [Bun](https://bun.sh) 1.0 or newer
 - Windows (the bridge is Win32-only)
+- Optional: [ffmpeg](https://ffmpeg.org) to encode MP4 clips. Without it you can save GIF clips or skip the clip; see [Captures, clips and test artifacts](#captures-clips-and-test-artifacts)
 
 ### Drop in the bridge
 
@@ -78,6 +80,7 @@ Gameplay commands execute only when `scene === "in_game"`. Commands queue during
 | `GTASA_PIPE_TIMEOUT` | `5000` | Pipe connect timeout (ms) |
 | `GTASA_IDLE_KILL_MINUTES` | `15` | Close server-spawned game after idle minutes; `0` disables |
 | `GTASA_AUTO_KILL` | `1` | Auto-close spawned game on idle, stale-orphan startup, and server exit; `0` disables |
+| `GTASA_FFMPEG` | (PATH) | Path to the `ffmpeg` executable for MP4 clips; falls back to `ffmpeg` on PATH, then `tools/ffmpeg.exe` and `<game_path>/ffmpeg.exe` |
 
 Build-time variables are listed in [`docs/BUILD.md`](docs/BUILD.md).
 
@@ -96,8 +99,33 @@ The bridge applies these before the window appears. If a required hook or patch 
 | Sound | Music and effects master volumes are forced to 0 (also after reload); radio auto-retune is off |
 | Crash dialogs | `SetErrorMode` suppresses dialogs; `SetUnhandledExceptionFilter` writes a minidump and JSON crash report |
 | Screenshot | D3D9 back buffer is captured in-process on the Present hook, including HUD; device loss and reset are handled |
+| Video | `video_start` writes every presented frame as JPEG q95 on the same Present hook; `video_stop` finalizes it as MP4 or GIF |
 
 Bridge patches are recorded and reported by `hook_inspect` and `conflict_check`, with source addresses verified against the exe.
+
+## Captures, clips and test artifacts
+
+Each session writes into `<game_path>/_debug/<mod_name>/<session_timestamp>/`:
+
+```text
+capture/shot-0001.png              screenshots (numbered, optional label suffix)
+clip/clip-0001.mp4 or .gif         finalized recordings
+clip/temp/frame-000001.jpg         temporary JPEG q95 frames while recording
+summary.md                         session summary and run_tests results
+verbose.log                        server events and bridge log since session start
+```
+
+`mod_name` comes from `session_start`, `plugin_load`, `plugin_reload` or `run_tests({ modName })`; otherwise it is `adhoc`. The newest 5 sessions per mod are kept, older ones are pruned.
+
+- `screenshot` and `frame_capture` save into `capture/` and return the PNG image plus its path.
+- `video_start` records every presented frame as JPEG q95 into `clip/temp/`, capped by `maxFrames` (default 3600, about 60 seconds at 60 fps). Encoding runs inside the render loop, so the game's frame rate can drop while a recording is active; clips use the measured capture rate so playback speed stays real-time.
+- `video_stop({ format })` finalizes the recording:
+  - `auto` (default) or `mp4` encodes every frame to H.264 with ffmpeg.
+  - `gif` builds an animated GIF from every 5th frame (every 10th above 600 frames), at most 480 px wide.
+  - `skip` deletes the temporary frames.
+  - After a successful encode (non-empty output) or skip, `clip/temp/` is removed. If encoding fails, the frames stay for a retry.
+- When ffmpeg is missing, `video_stop` returns `FFMPEG_NOT_FOUND` with install instructions (`winget install --id Gyan.FFmpeg -e`) and `options: ["install", "gif", "skip"]`. Install it, then call `video_stop({ format: "mp4" })` again; or call `video_stop({ format: "gif" })` or `video_stop({ format: "skip" })`.
+- `run_tests` creates the session folder, writes `summary.md` (pass/fail per scenario and step, capture and clip counts) and `verbose.log`, and returns the session paths. The `record` and `stop_record` scenario steps bracket a clip automatically.
 
 ## Testing plugins
 
@@ -126,8 +154,8 @@ See [`docs/BUILD.md`](docs/BUILD.md) for the pinned plugin-sdk fork, example plu
 
 ## Docs
 
-- [`docs/COMMANDS.md`](docs/COMMANDS.md): all 85 tools, module index, usage notes, protocol and lookup tables (generated)
-- [`docs/TESTING.md`](docs/TESTING.md): plugin test header, hot reload, workflow and test scenarios
+- [`docs/COMMANDS.md`](docs/COMMANDS.md): all 90 tools, module index, usage notes, protocol and lookup tables (generated)
+- [`docs/TESTING.md`](docs/TESTING.md): plugin test header, hot reload, session artifacts, workflow and test scenarios
 - [`docs/BUILD.md`](docs/BUILD.md): bridge build, tests/CI, pre-commit hook, pipe-test debugging
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): pipeline, modules, threading and protocol
 

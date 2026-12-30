@@ -16,6 +16,7 @@ import { registerMemoryTools } from "./tools/memory.ts";
 import { registerPluginTools } from "./tools/plugin.ts";
 import { registerHelperTools } from "./tools/helper.ts";
 import { registerTestingTools } from "./tools/testing.ts";
+import { registerSessionTools } from "./tools/session.ts";
 
 const cfg = await loadConfig();
 
@@ -47,6 +48,7 @@ registerMemoryTools(server);
 registerPluginTools(server);
 registerHelperTools(server);
 registerTestingTools(server, cfg);
+registerSessionTools(server, cfg);
 
 let isShuttingDown = false;
 

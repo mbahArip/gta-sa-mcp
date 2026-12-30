@@ -3,9 +3,11 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { Config } from "../config.ts";
+import { addEvent, ensureSession, setActiveModName, writeSummary, writeVerboseLog } from "../session.ts";
 import { BridgeError, send, touchActivity } from "../pipe.ts";
 import * as proc from "../process.ts";
 import { captureFrame } from "./game.ts";
+import { startRecording, stopRecording, type VideoFormat } from "../video.ts";
 
 const scalarSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 
@@ -30,6 +32,12 @@ const stepSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("wait_frames"), frames: z.number().int().min(1).max(3600) }),
   z.object({ action: z.literal("step_frames"), frames: z.number().int().min(1).max(3600) }),
   z.object({ action: z.literal("screenshot"), label: z.string().optional() }),
+  z.object({
+    action: z.literal("record"),
+    maxFrames: z.number().int().min(1).max(36000).optional(),
+    fps: z.number().int().min(1).max(120).optional(),
+  }),
+  z.object({ action: z.literal("stop_record"), format: z.enum(["auto", "mp4", "gif", "skip"]).optional() }),
   z.object({ action: z.literal("save_load"), slot: z.number().int().min(0).max(7) }),
   z.object({ action: z.literal("plugin_load"), path: z.string().min(1) }),
   z.object({ action: z.literal("plugin_reload"), pluginName: z.string().optional(), path: z.string().optional() }),
@@ -147,7 +155,7 @@ async function executeStep(
         details = await send(step.action, { frames: step.frames }, Math.max(20000, step.frames * 250));
         break;
       case "screenshot": {
-        const parsed = await captureFrame(cfg);
+        const parsed = await captureFrame(cfg, step.label);
         let shotPath = "";
         for (const block of parsed.content) {
           if (block.type === "image") imageBlocks.push(block);
@@ -155,7 +163,7 @@ async function executeStep(
             const text = block.text;
             if (text.startsWith("{")) {
               const parsedText: unknown = JSON.parse(text);
-              const info = z.object({ path: z.string().optional() }).safeParse(parsedText);
+              const info = z.object({ path: z.string().optional(), relative: z.string().optional() }).safeParse(parsedText);
               if (info.success && info.data.path) shotPath = info.data.path;
             } else if (text.startsWith("Screenshot failed")) {
               throw new BridgeError("CAPTURE_FAILED", text);
@@ -164,6 +172,22 @@ async function executeStep(
         }
         if (shotPath) screenshots.push(shotPath);
         details = { path: shotPath || null, label: step.label ?? null };
+        break;
+      }
+      case "record": {
+        const started = await startRecording(cfg, { maxFrames: step.maxFrames ?? 3600, fps: step.fps ?? 60 });
+        if (!started.ok) throw new BridgeError("RECORD_START_FAILED", started.error ?? "failed to start recording");
+        details = started;
+        break;
+      }
+      case "stop_record": {
+        const stopped = await stopRecording(cfg, { format: (step.format ?? "auto") as VideoFormat });
+        if (stopped.ok === false) {
+          const code = typeof stopped.code === "string" ? stopped.code : "VIDEO_STOP_FAILED";
+          const message = typeof stopped.message === "string" ? stopped.message : "failed to finalize recording";
+          throw new BridgeError(code, message, stopped);
+        }
+        details = stopped;
         break;
       }
       case "save_load":
@@ -417,16 +441,23 @@ export function registerTestingTools(server: McpServer, cfg: Config) {
       file: z.string().optional().describe("Scenario JSON file path (relative to scenarios/ or absolute)"),
       scenarios: z.array(z.unknown()).optional().describe("Inline scenario array (validated against the scenario schema)"),
       stopOnFailure: z.boolean().optional().describe("Stop after the first failing scenario (default false)"),
+      modName: z.string().optional().describe("Mod name for the session folder (defaults to the last loaded plugin name, then 'adhoc')"),
     },
-    async ({ file, scenarios, stopOnFailure }) => {
+    async ({ file, scenarios, stopOnFailure, modName }) => {
       try {
         if (!file && !scenarios) throw new BridgeError("BAD_ARGUMENT", "provide file or scenarios");
         const list = file ? loadScenarios(file) : z.array(scenarioSchema).parse(scenarios);
+        if (modName) setActiveModName(modName);
+        const session = ensureSession(cfg, modName);
+        const clipsBeforeRun = session.clips.length;
+        const runStartedAt = new Date().toISOString();
+        const runStartedMs = Date.now();
         const results: Array<Record<string, unknown>> = [];
         const allScreenshots: string[] = [];
         const allImages: Array<{ type: "image"; data: string; mimeType: string }> = [];
         let overallPassed = true;
         let crashReport: unknown = null;
+        addEvent(session, `run_tests started (${list.length} scenario${list.length === 1 ? "" : "s"}${file ? `, file=${file}` : ""})`);
 
         for (const scenario of list) {
           const stepResults: StepResult[] = [];
@@ -488,6 +519,42 @@ export function registerTestingTools(server: McpServer, cfg: Config) {
           if (!scenarioPassed && stopOnFailure) break;
         }
 
+        const runFinishedAt = new Date().toISOString();
+        const scenarioLines: string[] = [];
+        for (const result of results) {
+          const name = typeof result.name === "string" ? result.name : "scenario";
+          const passed = result.passed === true;
+          scenarioLines.push(`### \`${name}\` - ${passed ? "PASS" : "FAIL"}`, "");
+          const steps = Array.isArray(result.steps) ? result.steps as StepResult[] : [];
+          if (steps.length === 0) scenarioLines.push("- no steps");
+          for (const step of steps) {
+            const status = step.passed ? "pass" : `FAIL${step.error ? ` (${step.error.code}: ${step.error.message})` : ""}`;
+            let detail = "";
+            if (step.details !== null && step.details !== undefined) {
+              const serialized = JSON.stringify(step.details);
+              if (serialized.length <= 300) detail = ` - \`${serialized}\``;
+            }
+            scenarioLines.push(`- ${step.phase}[${step.index}] \`${step.action}\` - ${status}${detail}`);
+          }
+          scenarioLines.push("");
+        }
+        const failedCount = results.filter((result) => result.passed !== true).length;
+        session.runSummary = [
+          `## Test run - ${overallPassed ? "PASS" : "FAIL"}`,
+          "",
+          `- Started: ${runStartedAt}`,
+          `- Finished: ${runFinishedAt} (${Date.now() - runStartedMs} ms)`,
+          `- Scenarios: ${results.length} total, ${results.length - failedCount} passed, ${failedCount} failed`,
+          `- Screenshots: ${allScreenshots.length}`,
+          `- Clips: ${session.clips.length - clipsBeforeRun}`,
+          ...(crashReport ? [`- Crash report: \`${JSON.stringify(crashReport)}\``] : []),
+          "",
+          ...scenarioLines,
+        ].join("\n");
+        addEvent(session, `run_tests finished: ${overallPassed ? "PASS" : "FAIL"} (${results.length - failedCount}/${results.length} passed)`);
+        writeSummary(session);
+        writeVerboseLog(session);
+
         return {
           content: [
             ...allImages,
@@ -498,6 +565,13 @@ export function registerTestingTools(server: McpServer, cfg: Config) {
                 results,
                 screenshots: allScreenshots,
                 crashReport,
+                session: {
+                  root: session.root,
+                  summaryPath: session.summaryPath,
+                  verbosePath: session.verbosePath,
+                  captures: session.captures,
+                  clips: session.clips,
+                },
               }, null, 2),
             },
           ],

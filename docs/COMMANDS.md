@@ -5,7 +5,7 @@ Run `bun run gen-registry` after changing the registry or tool index.
 
 ## Modules
 
-85 tools across 12 modules:
+90 tools across 13 modules:
 
 | Module | # | Tools |
 |---|---|---|
@@ -21,10 +21,14 @@ Run `bun run gen-registry` after changing the registry or tool index.
 | `memory.ts` | 3 | `memory_read` `memory_write` `memory_nop` |
 | `script.ts` | 1 | `script_call_opcode` - typed SCM inputs and typed output variables |
 | `helper.ts` | 1 | `sdk_lookup` - generated enum/model registry |
+| `session.ts` | 5 | `session_start` `session_info` `video_start` `video_stop` `video_status` |
 
 ### Usage notes
 
-- `screenshot` / `frame_capture` return both MCP image content and the PNG path.
+- `screenshot` / `frame_capture` return both MCP image content and the PNG path; the PNG is written to `<game_path>/_debug/<mod_name>/<session_timestamp>/capture/shot-NNNN[-label].png`.
+- Session artifacts live in `<game_path>/_debug/<mod_name>/<session_timestamp>/`: `capture/*.png`, `clip/*.mp4|*.gif`, `clip/temp/frame-NNNNNN.jpg` (removed after encode or skip), `summary.md`, `verbose.log`. The newest 5 sessions per mod are kept. `mod_name` comes from `session_start`/`plugin_load`/`run_tests`, else `adhoc`.
+- `video_start` records every presented frame as JPEG q95; `video_stop({ format })` finalizes with ffmpeg H.264 (`auto`/`mp4`), an animated GIF at every 5th frame (10th above 600 frames), or `skip` (deletes temp frames). Successful encodes verify a non-empty output before deleting `clip/temp/`; failed encodes keep frames for retry. When ffmpeg is missing (`PATH`, `GTASA_FFMPEG`, `tools/ffmpeg.exe`) it returns `FFMPEG_NOT_FOUND` with `winget install --id Gyan.FFmpeg -e` and retry via `format: mp4`, `gif`, or `skip`.
+- `run_tests` writes `summary.md` (pass/fail per scenario and step, capture/clip counts) and `verbose.log` (server events + bridge log since session start) into the session folder.
 - `plugin_unload` / `plugin_reload` confirm the module is actually gone after `FreeLibrary`; if a reference count or callback keeps it loaded they fail with `MODULE_STILL_LOADED`.
 - `script_call_opcode` rejects unknown argument types, bounds-checks its buffer, and returns outputs, e.g. `{ opcode: "0x01BD", outputs: ["int"] }`.
 - `call_function` only accepts signatures verified against the 1.0 US exe and listed in the bridge registry; pass `list: true` to enumerate.
@@ -53,8 +57,13 @@ Run `bun run gen-registry` after changing the registry or tool index.
 | `game_kill` | Kill the game process and remove sentinel files (server-spawned games are also auto-closed after 15 min idle and on server exit) | `{}` |
 | `game_cheat` | Activate an official cheat | `cheat: string` |
 | `key_tap` | Inject a key inside the process for N frames (window messages, CPad, GetAsyncKeyState) | `keyCode: 1..255, frames?: 1..600` |
-| `screenshot` | Capture D3D9 back buffer; returns image content + path | `{}` |
+| `screenshot` | Capture D3D9 back buffer into the session capture/ folder; returns image content + path | `{}` |
 | `frame_capture` | Alias capture with device-lost handling; returns image content + metadata | `{}` |
+| `session_start` | Start a session artifact folder under <game_path>/_debug/<mod_name>/<stamp> (capture/, clip/, summary.md, verbose.log); keeps newest 5 sessions per mod | `modName?` |
+| `session_info` | Show the active session folder, summary/log paths, captures and clips | `{}` |
+| `video_start` | Record every presented frame as JPEG q95 into clip/temp/frame-NNNNNN.jpg | `modName?, maxFrames?: 1..36000, fps?: 1..120` |
+| `video_stop` | Finalize clip: MP4 via ffmpeg (every frame), GIF fallback (every 5th, 10th for long clips), or skip; deletes temp frames after success/skip; keeps them on encode failure or missing ffmpeg | `format?: auto|mp4|gif|skip` |
+| `video_status` | Recording state, pending frames, temp folder, ffmpeg availability, session folder | `{}` |
 
 ### Input & Testing Harness
 
@@ -70,7 +79,7 @@ Run `bun run gen-registry` after changing the registry or tool index.
 | `call_function` | Call a function from the verified signature registry; list=true enumerates it | `name?, args?, list?` |
 | `plugin_test_status` | Structured plugin test header status: manifest, hit counters, assertions, log + truncation | `pluginName, reset?: bool` |
 | `crash_report` | Last crash report: module, address, exception code, dump path | `{}` |
-| `run_tests` | Run declarative scenario files/steps and return pass/fail, logs, screenshots, crash dump path (steps include expect_error) | `file? or scenarios?, stopOnFailure?` |
+| `run_tests` | Run declarative scenario files/steps and return pass/fail, logs, screenshots, clips, crash dump path and session folder; writes summary.md and verbose.log (steps include record/stop_record/expect_error) | `file? or scenarios?, stopOnFailure?, modName?` |
 
 ### Player (CJ)
 
@@ -295,4 +304,4 @@ Run `bun run gen-registry` after changing the registry or tool index.
 ## Scenario JSON
 
 Scenarios contain `name`, optional `setup`, `steps`, and optional `cleanup`.
-Steps are one of: `command`, `assert_state`, `wait_until`, `wait_frames`, `step_frames`, `screenshot`, `save_load`, `plugin_load`, `plugin_reload`, `plugin_unload`, `key_tap`, `pad_input`, `call_function`, `expect_error`.
+Steps are one of: `command`, `assert_state`, `wait_until`, `wait_frames`, `step_frames`, `screenshot`, `record`, `stop_record`, `save_load`, `plugin_load`, `plugin_reload`, `plugin_unload`, `key_tap`, `pad_input`, `call_function`, `expect_error`.

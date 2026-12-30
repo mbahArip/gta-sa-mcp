@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { setActiveModName } from "../session.ts";
 import { send } from "../pipe.ts";
 
 export function registerPluginTools(server: McpServer) {
@@ -10,6 +11,7 @@ export function registerPluginTools(server: McpServer) {
       path: z.string().describe("Filename (in game folder e.g. 'myplugin.asi') or full absolute path to the .asi/.dll"),
     },
     async ({ path }) => {
+      setActiveModName(path);
       const data = await send("plugin_load", { path });
       return { content: [{ type: "text", text: JSON.stringify(data, null, 2) }] };
     }
@@ -35,6 +37,8 @@ export function registerPluginTools(server: McpServer) {
       path:       z.string().optional().describe("Path to the fresh .asi/.dll build (defaults to pluginName)"),
     },
     async ({ pluginName, path }) => {
+      if (pluginName) setActiveModName(pluginName);
+      else if (path) setActiveModName(path);
       const data = await send("plugin_reload", {
         pluginName: pluginName ?? "",
         path: path ?? pluginName ?? "",

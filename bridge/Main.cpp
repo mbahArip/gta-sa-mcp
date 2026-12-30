@@ -522,8 +522,18 @@ static void BackgroundGameWindow(HWND h) {
     if (IsWindowVisible(h)) ShowWindow(h, SW_HIDE);
 }
 
-// Encode a 32-bit BGRA pixel buffer as PNG via GDI+.
-static bool SaveBgraAsPng(const std::string& path, const unsigned char* bgra, UINT width, UINT height, UINT stride) {
+// GDI+ takes UTF-16 paths; bridge JSON strings are UTF-8, so widen properly
+// instead of byte-casting (which breaks non-ASCII user/game folders).
+static std::wstring Utf8ToWide(const std::string& text) {
+    if (text.empty()) return std::wstring();
+    int needed = MultiByteToWideChar(CP_UTF8, 0, text.c_str(), (int)text.size(), nullptr, 0);
+    if (needed <= 0) return std::wstring(text.begin(), text.end());
+    std::wstring wide((size_t)needed, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.c_str(), (int)text.size(), &wide[0], needed);
+    return wide;
+}
+
+static bool EnsureGdiplus() {
     static bool s_gdiplusReady = false;
     if (!s_gdiplusReady) {
         Gdiplus::GdiplusStartupInput input;
@@ -531,6 +541,12 @@ static bool SaveBgraAsPng(const std::string& path, const unsigned char* bgra, UI
         if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) return false;
         s_gdiplusReady = true;
     }
+    return true;
+}
+
+// Encode a 32-bit BGRA pixel buffer as PNG via GDI+.
+static bool SaveBgraAsPng(const std::string& path, const unsigned char* bgra, UINT width, UINT height, UINT stride) {
+    if (!EnsureGdiplus()) return false;
     Gdiplus::Bitmap bmp(width, height, stride, PixelFormat32bppARGB,
         const_cast<BYTE*>(bgra));
     if (bmp.GetLastStatus() != Gdiplus::Ok) return false;
@@ -545,42 +561,78 @@ static bool SaveBgraAsPng(const std::string& path, const unsigned char* bgra, UI
     for (UINT i = 0; i < num; i++) {
         if (wcscmp(info[i].MimeType, L"image/png") == 0) { pngClsid = info[i].Clsid; break; }
     }
-    std::wstring wpath(path.begin(), path.end());
+    std::wstring wpath = Utf8ToWide(path);
     return bmp.Save(wpath.c_str(), &pngClsid, nullptr) == Gdiplus::Ok;
 }
 
-// Capture the D3D9 back buffer in-process and write it to `path`.
+// Encode a 32-bit BGRA pixel buffer as JPEG via GDI+ at the given quality (1-100).
+static bool SaveBgraAsJpeg(const std::string& path, const unsigned char* bgra, UINT width, UINT height, UINT stride, ULONG quality) {
+    if (!EnsureGdiplus()) return false;
+    Gdiplus::Bitmap bmp(width, height, stride, PixelFormat32bppARGB, const_cast<BYTE*>(bgra));
+    if (bmp.GetLastStatus() != Gdiplus::Ok) return false;
+
+    // The encoder table never changes while the process runs; look it up once
+    // instead of per recorded frame.
+    static CLSID s_jpegClsid = {};
+    static bool s_jpegClsidResolved = false;
+    if (!s_jpegClsidResolved) {
+        UINT num = 0, size = 0;
+        Gdiplus::GetImageEncodersSize(&num, &size);
+        if (size == 0) return false;
+        std::vector<BYTE> buf(size);
+        Gdiplus::ImageCodecInfo* info = reinterpret_cast<Gdiplus::ImageCodecInfo*>(buf.data());
+        if (Gdiplus::GetImageEncoders(num, size, info) != Gdiplus::Ok) return false;
+        bool found = false;
+        for (UINT i = 0; i < num; i++) {
+            if (wcscmp(info[i].MimeType, L"image/jpeg") == 0) { s_jpegClsid = info[i].Clsid; found = true; break; }
+        }
+        if (!found) return false;
+        s_jpegClsidResolved = true;
+    }
+
+    Gdiplus::EncoderParameters params;
+    params.Count = 1;
+    params.Parameter[0].Guid = Gdiplus::EncoderQuality;
+    params.Parameter[0].Type = Gdiplus::EncoderParameterValueTypeLong;
+    params.Parameter[0].NumberOfValues = 1;
+    params.Parameter[0].Value = &quality;
+
+    std::wstring wpath = Utf8ToWide(path);
+    return bmp.Save(wpath.c_str(), &s_jpegClsid, &params) == Gdiplus::Ok;
+}
+
+// Read the D3D9 back buffer into a BGRA pixel buffer.
 // Runs inside the Present hook, so the back buffer holds the finished frame
 // instead of the undefined (often black) contents left after Present discards it.
-static Json CaptureBackBuffer(IDirect3DDevice9* dev, const std::string& path) {
-    if (!dev) return {{"error", "no d3d9 device"}};
+static bool GrabBackBufferBgra(IDirect3DDevice9* dev, std::vector<unsigned char>& bgra, UINT& outW, UINT& outH, std::string& error) {
+    if (!dev) { error = "no d3d9 device"; return false; }
 
     IDirect3DSurface9* back = nullptr;
     if (FAILED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &back)) || !back)
-        return {{"error", "GetBackBuffer failed"}};
+        { error = "GetBackBuffer failed"; return false; }
 
     D3DSURFACE_DESC desc = {};
-    if (FAILED(back->GetDesc(&desc))) { back->Release(); return {{"error", "GetDesc failed"}}; }
+    if (FAILED(back->GetDesc(&desc))) { back->Release(); error = "GetDesc failed"; return false; }
 
     IDirect3DSurface9* dst = nullptr;
     HRESULT hr = dev->CreateOffscreenPlainSurface(desc.Width, desc.Height, desc.Format, D3DPOOL_SYSTEMMEM, &dst, nullptr);
-    if (FAILED(hr) || !dst) { back->Release(); return {{"error", "CreateOffscreenPlainSurface failed"}}; }
+    if (FAILED(hr) || !dst) { back->Release(); error = "CreateOffscreenPlainSurface failed"; return false; }
 
     hr = dev->GetRenderTargetData(back, dst);
-    if (FAILED(hr)) { dst->Release(); back->Release(); return {{"error", "GetRenderTargetData failed"}}; }
+    if (FAILED(hr)) { dst->Release(); back->Release(); error = "GetRenderTargetData failed"; return false; }
 
     D3DLOCKED_RECT locked = {};
     if (FAILED(dst->LockRect(&locked, nullptr, D3DLOCK_READONLY))) {
         dst->Release(); back->Release();
-        return {{"error", "LockRect failed"}};
+        error = "LockRect failed"; return false;
     }
 
     const UINT w = desc.Width, h = desc.Height;
     if (w == 0 || h == 0) {
         dst->UnlockRect(); dst->Release(); back->Release();
-        return {{"error", "empty back buffer"}};
+        error = "empty back buffer"; return false;
     }
-    std::vector<unsigned char> bgra((size_t)w * h * 4);
+    bgra.resize((size_t)w * h * 4);
     for (UINT y = 0; y < h; y++) {
         const unsigned char* src = reinterpret_cast<const unsigned char*>(locked.pBits) + (size_t)y * locked.Pitch;
         unsigned char* out = bgra.data() + (size_t)y * w * 4;
@@ -600,16 +652,24 @@ static Json CaptureBackBuffer(IDirect3DDevice9* dev, const std::string& path) {
             }
         } else {
             dst->UnlockRect(); dst->Release(); back->Release();
-            return {{"error", "unsupported back buffer format"}};
+            error = "unsupported back buffer format"; return false;
         }
     }
     dst->UnlockRect();
     dst->Release();
     back->Release();
+    outW = w;
+    outH = h;
+    return true;
+}
 
+static Json CaptureBackBuffer(IDirect3DDevice9* dev, const std::string& path) {
+    std::vector<unsigned char> bgra;
+    UINT w = 0, h = 0;
+    std::string error;
+    if (!GrabBackBufferBgra(dev, bgra, w, h, error)) return {{"error", error}};
     if (!SaveBgraAsPng(path, bgra.data(), w, h, w * 4))
         return {{"error", "png encode failed"}};
-
     return {{"path", path}, {"width", w}, {"height", h}};
 }
 
@@ -624,7 +684,63 @@ static std::string g_shotPath;
 static int g_shotCommandId = -1;
 static std::atomic<bool> g_shotRequested{ false };
 
+// Video frame recording: while active, every presented frame is written as JPEG q95.
+static std::mutex g_recMutex;
+static bool g_recActive = false;
+static std::string g_recDir;
+static int g_recMaxFrames = 0;
+static int g_recFrames = 0;
+static UINT g_recWidth = 0;
+static UINT g_recHeight = 0;
+static ULONGLONG g_recStartTick = 0;
+static ULONGLONG g_recStopTick = 0;
+static std::string g_recError;
+
 static HRESULT STDMETHODCALLTYPE HookPresent(IDirect3DDevice9* dev, const RECT* src, const RECT* dst, HWND win, const RGNDATA* dirty) {
+    {
+        bool recordFrame = false;
+        int frameIndex = 0;
+        std::string dir;
+        {
+            std::lock_guard<std::mutex> lk(g_recMutex);
+            if (g_recActive) {
+                if (g_recMaxFrames > 0 && g_recFrames >= g_recMaxFrames) {
+                    g_recActive = false;
+                    if (g_recStopTick == 0) g_recStopTick = GetTickCount64();
+                } else {
+                    recordFrame = true;
+                    frameIndex = g_recFrames + 1;
+                    dir = g_recDir;
+                }
+            }
+        }
+        if (recordFrame && !g_deviceLost) {
+            std::vector<unsigned char> bgra;
+            UINT w = 0, h = 0;
+            std::string err;
+            bool ok = GrabBackBufferBgra(dev, bgra, w, h, err);
+            if (ok) {
+                char name[64];
+                snprintf(name, sizeof(name), "frame-%06d.jpg", frameIndex);
+                ok = SaveBgraAsJpeg(dir + "\\" + name, bgra.data(), w, h, w * 4, 95);
+                if (!ok) err = "jpeg encode failed";
+            }
+            std::lock_guard<std::mutex> lk(g_recMutex);
+            if (ok) {
+                g_recFrames++;
+                g_recWidth = w;
+                g_recHeight = h;
+                if (g_recMaxFrames > 0 && g_recFrames >= g_recMaxFrames) {
+                    g_recActive = false;
+                    if (g_recStopTick == 0) g_recStopTick = GetTickCount64();
+                }
+            } else {
+                g_recError = err;
+                g_recActive = false;
+                if (g_recStopTick == 0) g_recStopTick = GetTickCount64();
+            }
+        }
+    }
     if (g_shotRequested.exchange(false)) {
         std::string path;
         int id = -1;
@@ -1891,6 +2007,63 @@ static std::string handleCommand(const std::string& cmd, const std::string& args
         }
         bool cond = script.m_bCondResult ? true : false;
         return Json({{"opcode", opcode}, {"result", cond}, {"outputs", outputs}}).dump();
+    }
+
+    // ==========================================
+    // VIDEO FRAME RECORDING (Present hook -> JPEG frames)
+    // ==========================================
+    if (cmd == "record_start") {
+        std::string dir = jsonGetStr(json, "dir");
+        require(!dir.empty(), "BAD_ARGUMENT", "dir required");
+        int maxFrames = (int)jsonGetNum(json, "maxFrames", 0);
+        {
+            std::lock_guard<std::mutex> lk(g_recMutex);
+            g_recDir = dir;
+            g_recMaxFrames = maxFrames > 0 ? maxFrames : 0;
+            g_recFrames = 0;
+            g_recWidth = 0;
+            g_recHeight = 0;
+            g_recStartTick = GetTickCount64();
+            g_recStopTick = 0;
+            g_recError.clear();
+            g_recActive = true;
+        }
+        if (!g_presentHooked) EnsurePresentHook();
+        return Json({{"recording", true}, {"dir", dir}, {"maxFrames", maxFrames}}).dump();
+    }
+    if (cmd == "record_stop") {
+        std::lock_guard<std::mutex> lk(g_recMutex);
+        if (g_recActive && g_recStopTick == 0) g_recStopTick = GetTickCount64();
+        g_recActive = false;
+        const ULONGLONG endTick = g_recStopTick != 0 ? g_recStopTick : GetTickCount64();
+        const double elapsedMs = g_recStartTick != 0 ? (double)(endTick - g_recStartTick) : 0.0;
+        Json out = {
+            {"frames", g_recFrames},
+            {"width", g_recWidth},
+            {"height", g_recHeight},
+            {"dir", g_recDir},
+            {"maxFrames", g_recMaxFrames},
+            {"elapsedMs", elapsedMs},
+        };
+        if (!g_recError.empty()) out["error"] = g_recError;
+        return out.dump();
+    }
+    if (cmd == "record_status") {
+        std::lock_guard<std::mutex> lk(g_recMutex);
+        Json out = {
+            {"recording", g_recActive},
+            {"frames", g_recFrames},
+            {"width", g_recWidth},
+            {"height", g_recHeight},
+            {"dir", g_recDir},
+            {"maxFrames", g_recMaxFrames},
+        };
+        if (g_recStartTick != 0) {
+            const ULONGLONG endTick = g_recStopTick != 0 ? g_recStopTick : GetTickCount64();
+            out["elapsedMs"] = (double)(endTick - g_recStartTick);
+        }
+        if (!g_recError.empty()) out["error"] = g_recError;
+        return out.dump();
     }
 
     // ==========================================
