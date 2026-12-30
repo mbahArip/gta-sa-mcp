@@ -462,9 +462,10 @@ static HWND FindGameWindow() {
 static void ConfigureHeadlessWindow(HWND h);
 static void ApplyNewGameSetup();
 
-// MCP-fastboot new game setup: place CJ at Grove Street and apply a
-// finished-game unlock state (all weapons, max ammo, cleared wanted, full
-// health/armour, max respect/progress, money).
+// MCP-fastboot new-game setup: place CJ at Grove Street and apply an unlocked
+// sandbox state (all weapons, max ammo, cleared wanted, full health/armour,
+// max respect, full progress display, all cities open, money). Mission and
+// collectible state stays at a fresh new game.
 static void ApplyNewGameSetup() {
     g_keyFrames[VK_CONTROL].store(0);
     CPlayerPed* player = FindPlayerPed(0);
@@ -501,15 +502,16 @@ static void ApplyNewGameSetup() {
     const int moneyBefore = CWorld::Players[0].m_nMoney;
     CWorld::Players[0].m_nMoney = kNewGameMoney;
     CWorld::Players[0].m_nDisplayMoney = kNewGameMoney;
-    CStats::SetStatValue((unsigned short)STAT_TOTAL_PROGRESS, 100.0f);
-    CStats::SetStatValue((unsigned short)STAT_PROGRESS_MADE, 100.0f);
+    CStats::SetStatValue((unsigned short)STAT_TOTAL_PROGRESS, 187.0f);
+    CStats::SetStatValue((unsigned short)STAT_PROGRESS_MADE, 187.0f);
+    CStats::SetStatValue((unsigned short)STAT_CITY_UNLOCKED, 4.0f);
     CStats::SetStatValue((unsigned short)STAT_RESPECT, 1000.0f);
     CStats::SetStatValue((unsigned short)STAT_TOTAL_RESPECT, 1000.0f);
     // The new-game script awards +$1,000,000 right after the intro is skipped;
-    // hold the finished-game money for a few seconds so it settles at our value.
+    // hold the sandbox money for a few seconds so it settles at our value.
     g_moneySettleFrames = 300;
     g_moneyResetLogged = false;
-    BridgeLog("new game setup: grove spawn, weapons=%d, unlocked, moneyBefore=%d, money=%d",
+    BridgeLog("new game setup: grove spawn, weapons=%d, sandbox unlocked, moneyBefore=%d, money=%d",
         weaponCount, moneyBefore, kNewGameMoney);
 }
 

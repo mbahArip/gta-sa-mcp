@@ -62,7 +62,7 @@ game_status      # { running, pid, bridgeConnected, state }
 game_state       # { scene: "in_game", ... }
 ```
 
-`game_launch` creates `mcp_debug.lock` + `mcp_headless.lock`, launches `gta_sa.exe`, skips the intro and waits for the pipe. A spawned game starts as a fresh new game at the center of Grove Street instead of loading a save, with the story intro skipped and a finished-game unlock state: all 43 weapons with full ammo, full health and armour, wanted cleared, 100% progress, max respect and $1,000,000. Pass `headless: false` only when a visible, audible window is intentional. Server-spawned games are closed automatically after 15 minutes of MCP inactivity, when the server exits, or on startup if a stale sentinel is left behind with a dead bridge pipe.
+`game_launch` creates `mcp_debug.lock` + `mcp_headless.lock`, launches `gta_sa.exe`, skips the intro and waits for the pipe. A spawned game starts as a fresh new game at the center of Grove Street instead of loading a save, with the story intro skipped and an unlocked sandbox state: all 43 weapons with full ammo, full health and armour, wanted cleared, all cities open, full progress display (187/187), max respect and $1,000,000. Mission and collectible progress stays at a fresh new game. Pass `headless: false` only when a visible, audible window is intentional. Server-spawned games are closed automatically after 15 minutes of MCP inactivity, when the server exits, or on startup if a stale sentinel is left behind with a dead bridge pipe.
 
 ### The one rule
 
