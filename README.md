@@ -17,7 +17,7 @@ MCP server and in-process bridge for testing GTA San Andreas 1.0 US ASI plugins 
 - An ASI Loader in the game folder, such as [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases)
 - [Bun](https://bun.sh) 1.0 or newer
 - Windows (the bridge is Win32-only)
-- Optional: [ffmpeg](https://ffmpeg.org) to encode MP4 clips. Without it you can save GIF clips or skip the clip; see [Captures, clips and test artifacts](#captures-clips-and-test-artifacts)
+- Optional: [ffmpeg](https://ffmpeg.org) to encode MP4 clips. Without it you can let the missing-ffmpeg prompt install it via winget, save GIF clips, or skip the clip; see [Captures, clips and test artifacts](#captures-clips-and-test-artifacts)
 
 ### Drop in the bridge
 
@@ -80,7 +80,7 @@ Gameplay commands execute only when `scene === "in_game"`. Commands queue during
 | `GTASA_PIPE_TIMEOUT` | `5000` | Pipe connect timeout (ms) |
 | `GTASA_IDLE_KILL_MINUTES` | `15` | Close server-spawned game after idle minutes; `0` disables |
 | `GTASA_AUTO_KILL` | `1` | Auto-close spawned game on idle, stale-orphan startup, and server exit; `0` disables |
-| `GTASA_FFMPEG` | (auto) | Path to the `ffmpeg` executable for MP4 clips; falls back to `ffmpeg` on PATH, WinGet install location, `tools/ffmpeg.exe`, then `<game_path>/ffmpeg.exe` |
+| `GTASA_FFMPEG` | (auto) | Path to the `ffmpeg` executable for MP4 clips; falls back to `ffmpeg` on PATH, `tools/ffmpeg.exe`, `<game_path>/ffmpeg.exe`, then the WinGet install location |
 | `GTASA_WINGET` | (winget) | Override the `winget` executable used by the missing-ffmpeg install prompt |
 
 Build-time variables are listed in [`docs/BUILD.md`](docs/BUILD.md).
@@ -125,7 +125,7 @@ verbose.log                        server events and bridge log since session st
   - `gif` builds an animated GIF from every 5th frame (every 10th above 600 frames) at the game's native resolution, with an adaptive 256-colour palette built from the clip's frames (median cut) and a built-in encoder.
   - `skip` deletes the temporary frames.
   - After a successful encode (non-empty output) or skip, `clip/temp/` is removed. If encoding fails, the frames stay for a retry.
-- When ffmpeg is missing, `video_stop` prompts the user through MCP elicitation to choose: install ffmpeg via winget (then verifies it and encodes the MP4), fall back to an animated GIF, or skip and delete the temporary frames. Clients without elicitation support receive `FFMPEG_NOT_FOUND` with `askUser`, `install: "winget install --id Gyan.FFmpeg -e"` and `options: ["install", "gif", "skip"]`, so the agent can ask the same question and call `video_stop({ format: "mp4" | "gif" | "skip" })` next.
+- When ffmpeg is missing, `video_stop` prompts the user through MCP elicitation to choose: install ffmpeg via winget (then verifies it and encodes the MP4), fall back to an animated GIF, or skip and delete the temporary frames. Clients without elicitation support receive `FFMPEG_NOT_FOUND` with `askUser`, `install: "winget install --id Gyan.FFmpeg -e"` and `options: ["install", "gif", "skip"]`, so the agent can ask the same question, then run the winget install and retry `video_stop({ format: "mp4" })`, or call `video_stop({ format: "gif" | "skip" })`.
 - `run_tests` creates the session folder, writes `summary.md` (pass/fail per scenario and step, capture and clip counts) and `verbose.log`, and returns the session paths. The `record` and `stop_record` scenario steps bracket a clip automatically.
 
 ## Testing plugins

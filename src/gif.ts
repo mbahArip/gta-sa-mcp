@@ -24,9 +24,22 @@ function histogramToBuckets(counts: Float64Array, sumR: Float64Array, sumG: Floa
 
 // Median-cut: split the box with the widest colour range at its weighted median
 // until there are 256 boxes, then average each box into one palette entry.
-function medianCut(buckets: ColorBucket[]): Uint8Array {
+// Returns the used colour count; unused table slots are padded with a real colour
+// so nearest-colour mapping never picks an unused black entry.
+function medianCut(buckets: ColorBucket[]): { palette: Uint8Array; count: number } {
   const palette = new Uint8Array(PALETTE_SIZE * 3);
-  if (buckets.length === 0) return palette;
+  if (buckets.length === 0) return { palette, count: 1 };
+  const padFrom = (used: number): void => {
+    const last = Math.max(0, used - 1);
+    const r = palette[last * 3 + 0] ?? 0;
+    const g = palette[last * 3 + 1] ?? 0;
+    const b = palette[last * 3 + 2] ?? 0;
+    for (let i = used; i < PALETTE_SIZE; i++) {
+      palette[i * 3 + 0] = r;
+      palette[i * 3 + 1] = g;
+      palette[i * 3 + 2] = b;
+    }
+  };
   if (buckets.length <= PALETTE_SIZE) {
     for (let i = 0; i < buckets.length; i++) {
       const bucket = buckets[i];
@@ -35,7 +48,8 @@ function medianCut(buckets: ColorBucket[]): Uint8Array {
       palette[i * 3 + 1] = Math.round(bucket.g);
       palette[i * 3 + 2] = Math.round(bucket.b);
     }
-    return palette;
+    padFrom(buckets.length);
+    return { palette, count: buckets.length };
   }
 
   const boxes: ColorBucket[][] = [buckets];
@@ -109,10 +123,12 @@ function medianCut(buckets: ColorBucket[]): Uint8Array {
     palette[i * 3 + 1] = Math.round(g / count);
     palette[i * 3 + 2] = Math.round(b / count);
   }
-  return palette;
+  const used = Math.max(1, Math.min(boxes.length, PALETTE_SIZE));
+  padFrom(used);
+  return { palette, count: used };
 }
 
-function buildAdaptivePalette(rawPath: string, width: number, height: number, frameCount: number): Uint8Array {
+function buildAdaptivePalette(rawPath: string, width: number, height: number, frameCount: number): { palette: Uint8Array; count: number } {
   const frameBytes = width * height * 3;
   const pixelsPerFrame = width * height;
   const totalPixels = pixelsPerFrame * frameCount;
@@ -239,7 +255,7 @@ export function writeAnimatedGifFromRaw(options: {
   const { rawPath, outPath, width, height, frameCount, delayCs } = options;
   if (width <= 0 || height <= 0 || frameCount <= 0) throw new Error("invalid GIF dimensions or frame count");
   const frameBytes = width * height * 3;
-  const palette = buildAdaptivePalette(rawPath, width, height, frameCount);
+  const { palette, count: paletteCount } = buildAdaptivePalette(rawPath, width, height, frameCount);
   const palR = new Uint8Array(PALETTE_SIZE);
   const palG = new Uint8Array(PALETTE_SIZE);
   const palB = new Uint8Array(PALETTE_SIZE);
@@ -256,7 +272,7 @@ export function writeAnimatedGifFromRaw(options: {
     if (cached >= 0) return cached;
     let best = 0;
     let bestDist = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < PALETTE_SIZE; i++) {
+    for (let i = 0; i < paletteCount; i++) {
       const dr = r - (palR[i] ?? 0);
       const dg = g - (palG[i] ?? 0);
       const db = b - (palB[i] ?? 0);

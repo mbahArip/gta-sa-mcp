@@ -226,20 +226,24 @@ describe("gif encoder", () => {
 
   test("round-trips flat colours exactly and keeps gradients close with the adaptive palette", () => {
     const dir = makeGameDir();
+    // Two exact flat colours, a dark flat colour and a smooth gradient: a fixed
+    // web-safe palette would badly miss the arbitrary flat colours, and unused
+    // palette slots must not turn dark pixels black.
     const width = 64;
     const height = 48;
     const frameCount = 2;
-    // Two exact flat colours plus a smooth gradient: a fixed web-safe palette
-    // would badly miss the arbitrary flat colours.
     const flatA = { r: 173, g: 61, b: 129 };
     const flatB = { r: 17, g: 201, b: 44 };
+    const flatDark = { r: 36, g: 12, b: 20 };
     const raw = Buffer.alloc(width * height * 3 * frameCount);
     for (let f = 0; f < frameCount; f++) {
       for (let y = 0; y < height; y++) {
         for (let x = 0; x < width; x++) {
           const i = (f * width * height + y * width + x) * 3;
           let r: number, g: number, b: number;
-          if (x < width / 4) {
+          if (x < width / 8) {
+            r = flatDark.r; g = flatDark.g; b = flatDark.b;
+          } else if (x < width / 4) {
             r = flatA.r; g = flatA.g; b = flatA.b;
           } else if (x < width / 2) {
             r = flatB.r; g = flatB.g; b = flatB.b;
@@ -273,7 +277,9 @@ describe("gif encoder", () => {
           const r = raw[i + 2] ?? 0;
           const g = raw[i + 1] ?? 0;
           const b = raw[i] ?? 0;
-          if (x < width / 4) {
+          if (x < width / 8) {
+            expect([gr, gg, gb]).toEqual([flatDark.r, flatDark.g, flatDark.b]);
+          } else if (x < width / 4) {
             expect([gr, gg, gb]).toEqual([flatA.r, flatA.g, flatA.b]);
           } else if (x < width / 2) {
             expect([gr, gg, gb]).toEqual([flatB.r, flatB.g, flatB.b]);

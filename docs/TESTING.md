@@ -109,13 +109,13 @@ A screenshot taken before gameplay is fully loaded (for example during the new-g
 ```text
 video_start({ maxFrames: 600, fps: 60 })     # records every presented frame to clip/temp/
 video_status()                                # active flag, frame count, ffmpeg path
-video_stop({ format: "auto" })                # auto/mp4 via ffmpeg, gif fallback, or skip
+video_stop({ format: "auto" })                # auto = MP4 via ffmpeg (prompts to install if missing); gif = built-in GIF; skip = delete frames
 ```
 
 - `video_start` writes every presented frame as JPEG q95 into `clip/temp/frame-NNNNNN.jpg`, up to `maxFrames` (default 3600, about 60 seconds at 60 fps). Encoding runs inside the render loop, so the game's frame rate can drop while recording; `video_stop` uses the measured capture rate so clip playback speed stays real-time.
 - `video_stop({ format })` accepts:
   - `auto` (default) or `mp4`: encodes every frame to H.264 with ffmpeg.
-  - `gif`: builds an animated GIF from every 5th frame (every 10th above 600 frames) at the game's native resolution (1600×900 in the default setup). Uses a built-in encoder with an adaptive 256-colour palette (median cut over sampled frames) and Windows PowerShell for raw-frame conversion; no external tool.
+  - `gif`: builds an animated GIF from every 5th frame (every 10th above 600 frames) at the game's native resolution (1600×900 in the default setup). Uses a built-in encoder with an adaptive 256-colour palette (median cut over sampled frames) and Windows PowerShell for raw-frame conversion; no external tool. Native resolution keeps colours and detail intact but makes long clips large and slower to assemble than MP4; prefer MP4 for longer recordings.
   - `skip`: deletes the temporary frames.
 - A successful encode verifies a non-empty output before removing `clip/temp/`. A failed encode or `FFMPEG_NOT_FOUND` keeps the frames, so you can retry with `video_stop({ format: "mp4" })`, fall back with `format: "gif"`, or discard with `format: "skip"`.
 - ffmpeg lookup order: `GTASA_FFMPEG`, `ffmpeg` on `PATH`, `tools/ffmpeg.exe`, `<game_path>/ffmpeg.exe`, then the WinGet install location (`%LOCALAPPDATA%\Microsoft\WinGet\Links` and the `Gyan.FFmpeg` package folder). When none is found, `video_stop` asks the user via MCP elicitation: `install` (runs `winget install --id Gyan.FFmpeg -e` with `GTASA_WINGET` override support, verifies ffmpeg, retries the MP4 encode), `gif` (encodes GIF), or `skip` (deletes temp frames). If the client cannot show prompts, the tool returns `FFMPEG_NOT_FOUND` with `askUser`, `install` and `options: ["install", "gif", "skip"]` instead.
@@ -130,7 +130,7 @@ Declarative scenarios live in `scenarios/*.json`. A scenario has optional `setup
 
 `command`, `assert_state`, `wait_until`, `wait_frames`, `step_frames`, `screenshot`, `record`, `stop_record`, `save_load`, `plugin_load`, `plugin_reload`, `plugin_unload`, `key_tap`, `pad_input`, `call_function`, `expect_error`.
 
-`record` takes optional `maxFrames` and `fps`; `stop_record` takes optional `format` (`auto`, `mp4`, `gif`, `skip`) and fails the step with the returned error code when finalizing fails.
+`record` takes optional `maxFrames` (default 3600) and `fps` (default 60); `stop_record` takes optional `format` (`auto`, `mp4`, `gif`, `skip`, default `auto`) and fails the step with the returned error code when finalizing fails. Scenario steps never prompt: with `auto`/`mp4` and no ffmpeg available, `stop_record` fails with `FFMPEG_NOT_FOUND` and keeps the frames — use `format: "gif"`, install ffmpeg, or call `video_stop` directly to get the interactive prompt.
 
 `run_tests` runs one or more scenarios and returns per-step pass/fail logs, screenshot paths and image content, the session folder paths, plus the crash report and dump path if the game crashed. Cleanup runs even after a failed step unless the process is gone. Inline screenshot images share a 6 MB base64 budget per response (a single MCP stdio message above ~8 MB fails on Windows); screenshots beyond the budget stay on disk, report `inlineImage: false`, and are counted in `omittedInlineImages`. Pass `inlineImages: false` to return paths only.
 

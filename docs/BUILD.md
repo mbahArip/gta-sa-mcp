@@ -30,7 +30,7 @@ The output is `bridge/Release/debug_bridge.asi`. `Platform=Win32` is required.
 
 Bridge sources: `bridge/Main.cpp`, `bridge/Harness.inl`, `bridge/generated_registry.h` and `bridge/third_party/json.hpp` (nlohmann/json 3.11.3).
 
-GIF clips need no external tools; they use a built-in TypeScript encoder plus `tools/frames_to_raw.ps1` (Windows PowerShell + GDI+) to scale the captured frames. MP4 clips need `ffmpeg`, resolved from `GTASA_FFMPEG`, `PATH`, `tools/ffmpeg.exe`, or `<game_path>/ffmpeg.exe`.
+GIF clips need no external tools; they use a built-in TypeScript encoder plus `tools/frames_to_raw.ps1` (Windows PowerShell + GDI+) to convert the captured frames to tight raw RGB rows. GIFs are encoded at native resolution with an adaptive 256-colour palette. MP4 clips need `ffmpeg`, resolved from `GTASA_FFMPEG`, `PATH`, `tools/ffmpeg.exe`, `<game_path>/ffmpeg.exe`, or the WinGet install location; when missing, `video_stop` prompts to install it via `winget` (`GTASA_WINGET` override), fall back to GIF, or skip.
 
 ## Tests, CI and pre-commit hook
 

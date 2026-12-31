@@ -16,7 +16,7 @@ agent -> stdio MCP -> src/index.ts -> \\.\pipe\gtasa_mcp_<pid> -> debug_bridge.a
 - `src/tools/*.ts`: one file per tool domain
 - `src/session.ts`: session artifact folders under `<game_path>/_debug/<mod>/<stamp>`, capture/clip numbering, pruning, `summary.md` and `verbose.log`
 - `src/video.ts`: clip recording orchestration, ffmpeg lookup and H.264 encode, GIF fallback, temp frame cleanup
-- `src/gif.ts`: dependency-free animated GIF encoder (web-safe palette, LZW, loop extension)
+- `src/gif.ts`: dependency-free animated GIF encoder (median-cut adaptive 256-colour palette, LZW, loop extension)
 - `bridge/Main.cpp`: JSON protocol, command handlers, pipe server, crash handler, headless patches, Present-hook screenshot and JPEG frame recording
 - `bridge/Harness.inl`: input, activation and cursor hooks; manifests; hook inspection; call registry; conditions; deferred plugin actions
 - `sdk/gta_mcp_test.h`: plugin-side manifest, test and unload header
