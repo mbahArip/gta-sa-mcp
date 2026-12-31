@@ -2,11 +2,72 @@ import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { Config } from "../config.ts";
 import { createSession, getCurrentSession, setActiveModName } from "../session.ts";
-import { startRecording, stopRecording, videoStatus } from "../video.ts";
+import { findFfmpeg, installFfmpeg, startRecording, stopRecording, videoStatus } from "../video.ts";
 import { touchActivity } from "../pipe.ts";
 
 function textResult(value: unknown) {
   return { content: [{ type: "text" as const, text: JSON.stringify(value, null, 2) }] };
+}
+
+const ffmpegChoiceSchema = z.enum(["install", "gif", "skip"]);
+
+async function promptMissingFfmpeg(server: McpServer, cfg: Config, fallback: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const capabilities = server.server.getClientCapabilities();
+  if (!capabilities?.elicitation) return fallback;
+  let choice: z.infer<typeof ffmpegChoiceSchema>;
+  try {
+    const response = await server.server.elicitInput({
+      message: "ffmpeg was not found to encode the clip; the captured frames are still on disk. What should I do?",
+      requestedSchema: {
+        type: "object",
+        properties: {
+          choice: {
+            type: "string",
+            title: "Missing ffmpeg",
+            description: "Install ffmpeg via winget and encode MP4, fall back to GIF, or skip and delete the frames.",
+            enum: ["install", "gif", "skip"],
+            enumNames: [
+              "Help install ffmpeg (winget), verify, then encode MP4",
+              "Fallback to animated GIF (every 5th frame)",
+              "Skip video and delete the temporary frames",
+            ],
+          },
+        },
+        required: ["choice"],
+      },
+    });
+    if (response.action !== "accept") {
+      return {
+        ...fallback,
+        prompted: true,
+        userChoice: response.action,
+        message: "The user dismissed the ffmpeg prompt; temporary frames were kept. Call video_stop again when ready.",
+      };
+    }
+    const parsed = ffmpegChoiceSchema.safeParse(response.content?.["choice"]);
+    if (!parsed.success) {
+      return { ...fallback, prompted: true, message: "The ffmpeg prompt returned an invalid choice; temporary frames were kept." };
+    }
+    choice = parsed.data;
+  } catch (error) {
+    return { ...fallback, prompted: false, promptError: error instanceof Error ? error.message : String(error) };
+  }
+  if (choice === "gif") return await stopRecording(cfg, { format: "gif" });
+  if (choice === "skip") return await stopRecording(cfg, { format: "skip" });
+  const installed = await installFfmpeg(cfg);
+  if (!installed.ok || !findFfmpeg(cfg)) {
+    return {
+      ...fallback,
+      prompted: true,
+      userChoice: "install",
+      code: "FFMPEG_INSTALL_FAILED",
+      message: installed.message,
+      installOutput: installed.output,
+      options: ["gif", "skip"],
+    };
+  }
+  const encoded = await stopRecording(cfg, { format: "mp4" });
+  return { ...encoded, prompted: true, userChoice: "install", install: installed.message, installOutput: installed.output };
 }
 
 export function registerSessionTools(server: McpServer, cfg: Config) {
@@ -82,6 +143,9 @@ export function registerSessionTools(server: McpServer, cfg: Config) {
     async ({ format }) => {
       touchActivity();
       const result = await stopRecording(cfg, { format: format ?? "auto" });
+      if (result.ok === false && result.code === "FFMPEG_NOT_FOUND") {
+        return textResult(await promptMissingFfmpeg(server, cfg, result));
+      }
       return textResult(result);
     }
   );

@@ -1,22 +1,148 @@
 import { closeSync, openSync, readSync, writeSync } from "node:fs";
 
-// 6x6x6 web-safe palette (216 colours, padded to 256 entries).
-const PALETTE_ENTRIES = 256;
-const palette = Buffer.alloc(PALETTE_ENTRIES * 3);
-for (let i = 0; i < 216; i++) {
-  const r = Math.floor(i / 36);
-  const g = Math.floor((i % 36) / 6);
-  const b = i % 6;
-  palette[i * 3 + 0] = Math.round((r * 255) / 5);
-  palette[i * 3 + 1] = Math.round((g * 255) / 5);
-  palette[i * 3 + 2] = Math.round((b * 255) / 5);
+type ColorBucket = { r: number; g: number; b: number; count: number };
+
+const PALETTE_SIZE = 256;
+const HIST_BITS = 5;
+const HIST_SIZE = 1 << (HIST_BITS * 3);
+const SAMPLE_PIXELS = 80_000;
+
+function histogramToBuckets(counts: Float64Array, sumR: Float64Array, sumG: Float64Array, sumB: Float64Array): ColorBucket[] {
+  const buckets: ColorBucket[] = [];
+  for (let key = 0; key < HIST_SIZE; key++) {
+    const count = counts[key] ?? 0;
+    if (count <= 0) continue;
+    buckets.push({
+      r: (sumR[key] ?? 0) / count,
+      g: (sumG[key] ?? 0) / count,
+      b: (sumB[key] ?? 0) / count,
+      count,
+    });
+  }
+  return buckets;
 }
 
-function colorIndex(r: number, g: number, b: number): number {
-  const r5 = Math.min(5, Math.round(r / 51));
-  const g5 = Math.min(5, Math.round(g / 51));
-  const b5 = Math.min(5, Math.round(b / 51));
-  return r5 * 36 + g5 * 6 + b5;
+// Median-cut: split the box with the widest colour range at its weighted median
+// until there are 256 boxes, then average each box into one palette entry.
+function medianCut(buckets: ColorBucket[]): Uint8Array {
+  const palette = new Uint8Array(PALETTE_SIZE * 3);
+  if (buckets.length === 0) return palette;
+  if (buckets.length <= PALETTE_SIZE) {
+    for (let i = 0; i < buckets.length; i++) {
+      const bucket = buckets[i];
+      if (!bucket) continue;
+      palette[i * 3 + 0] = Math.round(bucket.r);
+      palette[i * 3 + 1] = Math.round(bucket.g);
+      palette[i * 3 + 2] = Math.round(bucket.b);
+    }
+    return palette;
+  }
+
+  const boxes: ColorBucket[][] = [buckets];
+  while (boxes.length < PALETTE_SIZE) {
+    let bestIndex = -1;
+    let bestRange = 0;
+    for (let i = 0; i < boxes.length; i++) {
+      const box = boxes[i];
+      if (!box || box.length < 2) continue;
+      let minR = 255, maxR = 0, minG = 255, maxG = 0, minB = 255, maxB = 0;
+      for (const c of box) {
+        if (c.r < minR) minR = c.r;
+        if (c.r > maxR) maxR = c.r;
+        if (c.g < minG) minG = c.g;
+        if (c.g > maxG) maxG = c.g;
+        if (c.b < minB) minB = c.b;
+        if (c.b > maxB) maxB = c.b;
+      }
+      const range = Math.max(maxR - minR, maxG - minG, maxB - minB);
+      if (range > bestRange) {
+        bestRange = range;
+        bestIndex = i;
+      }
+    }
+    if (bestIndex < 0) break;
+    const box = boxes[bestIndex];
+    if (!box) break;
+    let minR = 255, maxR = 0, minG = 255, maxG = 0, minB = 255, maxB = 0;
+    for (const c of box) {
+      if (c.r < minR) minR = c.r;
+      if (c.r > maxR) maxR = c.r;
+      if (c.g < minG) minG = c.g;
+      if (c.g > maxG) maxG = c.g;
+      if (c.b < minB) minB = c.b;
+      if (c.b > maxB) maxB = c.b;
+    }
+    const rangeR = maxR - minR;
+    const rangeG = maxG - minG;
+    const rangeB = maxB - minB;
+    const axis = rangeR >= rangeG && rangeR >= rangeB ? "r" : rangeG >= rangeB ? "g" : "b";
+    box.sort((a, b) => axis === "r" ? a.r - b.r : axis === "g" ? a.g - b.g : a.b - b.b);
+    let total = 0;
+    for (const c of box) total += c.count;
+    let running = 0;
+    let splitAt = 1;
+    for (let i = 0; i < box.length - 1; i++) {
+      running += box[i]?.count ?? 0;
+      if (running >= total / 2) {
+        splitAt = i + 1;
+        break;
+      }
+      splitAt = i + 2;
+    }
+    splitAt = Math.min(Math.max(1, splitAt), box.length - 1);
+    const right = box.splice(splitAt);
+    boxes.push(right);
+  }
+
+  for (let i = 0; i < boxes.length && i < PALETTE_SIZE; i++) {
+    const box = boxes[i];
+    if (!box) continue;
+    let r = 0, g = 0, b = 0, count = 0;
+    for (const c of box) {
+      r += c.r * c.count;
+      g += c.g * c.count;
+      b += c.b * c.count;
+      count += c.count;
+    }
+    if (count <= 0) continue;
+    palette[i * 3 + 0] = Math.round(r / count);
+    palette[i * 3 + 1] = Math.round(g / count);
+    palette[i * 3 + 2] = Math.round(b / count);
+  }
+  return palette;
+}
+
+function buildAdaptivePalette(rawPath: string, width: number, height: number, frameCount: number): Uint8Array {
+  const frameBytes = width * height * 3;
+  const pixelsPerFrame = width * height;
+  const totalPixels = pixelsPerFrame * frameCount;
+  const pixelStride = Math.max(1, Math.floor(totalPixels / SAMPLE_PIXELS));
+  const counts = new Float64Array(HIST_SIZE);
+  const sumR = new Float64Array(HIST_SIZE);
+  const sumG = new Float64Array(HIST_SIZE);
+  const sumB = new Float64Array(HIST_SIZE);
+  const fd = openSync(rawPath, "r");
+  const raw = Buffer.alloc(frameBytes);
+  try {
+    let pixelIndex = 0;
+    for (let frame = 0; frame < frameCount; frame++) {
+      readExact(fd, raw);
+      for (let p = 0; p < frameBytes; p += 3, pixelIndex++) {
+        if (pixelIndex % pixelStride !== 0) continue;
+        const b = raw[p] ?? 0;
+        const g = raw[p + 1] ?? 0;
+        const r = raw[p + 2] ?? 0;
+        const key = ((r >> 3) << 10) | ((g >> 3) << 5) | (b >> 3);
+        counts[key] = (counts[key] ?? 0) + 1;
+        sumR[key] = (sumR[key] ?? 0) + r;
+        sumG[key] = (sumG[key] ?? 0) + g;
+        sumB[key] = (sumB[key] ?? 0) + b;
+      }
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return medianCut(histogramToBuckets(counts, sumR, sumG, sumB));
 }
 
 function lzwEncode(indices: Uint8Array, minCodeSize: number): Uint8Array {
@@ -113,6 +239,38 @@ export function writeAnimatedGifFromRaw(options: {
   const { rawPath, outPath, width, height, frameCount, delayCs } = options;
   if (width <= 0 || height <= 0 || frameCount <= 0) throw new Error("invalid GIF dimensions or frame count");
   const frameBytes = width * height * 3;
+  const palette = buildAdaptivePalette(rawPath, width, height, frameCount);
+  const palR = new Uint8Array(PALETTE_SIZE);
+  const palG = new Uint8Array(PALETTE_SIZE);
+  const palB = new Uint8Array(PALETTE_SIZE);
+  for (let i = 0; i < PALETTE_SIZE; i++) {
+    palR[i] = palette[i * 3 + 0] ?? 0;
+    palG[i] = palette[i * 3 + 1] ?? 0;
+    palB[i] = palette[i * 3 + 2] ?? 0;
+  }
+  // Nearest-colour cache keyed by 6-bit RGB; avoids a 256-entry search per pixel.
+  const cache = new Int16Array(1 << 18).fill(-1);
+  const mapColor = (r: number, g: number, b: number): number => {
+    const key = ((r >> 2) << 12) | ((g >> 2) << 6) | (b >> 2);
+    const cached = cache[key] ?? -1;
+    if (cached >= 0) return cached;
+    let best = 0;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < PALETTE_SIZE; i++) {
+      const dr = r - (palR[i] ?? 0);
+      const dg = g - (palG[i] ?? 0);
+      const db = b - (palB[i] ?? 0);
+      const dist = dr * dr + dg * dg + db * db;
+      if (dist < bestDist) {
+        bestDist = dist;
+        best = i;
+        if (dist === 0) break;
+      }
+    }
+    cache[key] = best;
+    return best;
+  };
+
   const inFd = openSync(rawPath, "r");
   const outFd = openSync(outPath, "w");
   try {
@@ -123,7 +281,7 @@ export function writeAnimatedGifFromRaw(options: {
     header[10] = 0xf7; // global color table, 256 entries
     header[11] = 0;
     header[12] = 0;
-    palette.copy(header, 13);
+    header.set(palette, 13);
     writeAll(outFd, header);
 
     // NETSCAPE2.0 loop extension (loop forever).
@@ -134,7 +292,7 @@ export function writeAnimatedGifFromRaw(options: {
     for (let frame = 0; frame < frameCount; frame++) {
       readExact(inFd, raw);
       for (let p = 0, i = 0; p < frameBytes; p += 3, i++) {
-        indices[i] = colorIndex(raw[p + 2] ?? 0, raw[p + 1] ?? 0, raw[p] ?? 0);
+        indices[i] = mapColor(raw[p + 2] ?? 0, raw[p + 1] ?? 0, raw[p] ?? 0);
       }
       const gce = Buffer.from([0x21, 0xf9, 0x04, 0x04, 0x00, 0x00, 0x00, 0x00]);
       gce.writeUInt16LE(delayCs, 4);

@@ -115,10 +115,10 @@ video_stop({ format: "auto" })                # auto/mp4 via ffmpeg, gif fallbac
 - `video_start` writes every presented frame as JPEG q95 into `clip/temp/frame-NNNNNN.jpg`, up to `maxFrames` (default 3600, about 60 seconds at 60 fps). Encoding runs inside the render loop, so the game's frame rate can drop while recording; `video_stop` uses the measured capture rate so clip playback speed stays real-time.
 - `video_stop({ format })` accepts:
   - `auto` (default) or `mp4`: encodes every frame to H.264 with ffmpeg.
-  - `gif`: builds an animated GIF from every 5th frame (every 10th above 600 frames), at most 480 px wide. Uses a built-in encoder and Windows PowerShell for scaling, no external tool.
+  - `gif`: builds an animated GIF from every 5th frame (every 10th above 600 frames), at most 480 px wide. Uses a built-in encoder with an adaptive 256-colour palette (median cut over sampled frames) and Windows PowerShell for scaling; no external tool.
   - `skip`: deletes the temporary frames.
 - A successful encode verifies a non-empty output before removing `clip/temp/`. A failed encode or `FFMPEG_NOT_FOUND` keeps the frames, so you can retry with `video_stop({ format: "mp4" })`, fall back with `format: "gif"`, or discard with `format: "skip"`.
-- ffmpeg lookup order: `GTASA_FFMPEG`, `ffmpeg` on `PATH`, `tools/ffmpeg.exe`, `<game_path>/ffmpeg.exe`. When none is found, `video_stop` returns `FFMPEG_NOT_FOUND` with `install: "winget install --id Gyan.FFmpeg -e"` and `options: ["install", "gif", "skip"]`.
+- ffmpeg lookup order: `GTASA_FFMPEG`, `ffmpeg` on `PATH`, `tools/ffmpeg.exe`, `<game_path>/ffmpeg.exe`, then the WinGet install location (`%LOCALAPPDATA%\Microsoft\WinGet\Links` and the `Gyan.FFmpeg` package folder). When none is found, `video_stop` asks the user via MCP elicitation: `install` (runs `winget install --id Gyan.FFmpeg -e` with `GTASA_WINGET` override support, verifies ffmpeg, retries the MP4 encode), `gif` (encodes GIF), or `skip` (deletes temp frames). If the client cannot show prompts, the tool returns `FFMPEG_NOT_FOUND` with `askUser`, `install` and `options: ["install", "gif", "skip"]` instead.
 
 ### Summaries and logs
 

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Config } from "./config.ts";
@@ -49,6 +49,45 @@ function framesScriptPath(): string {
   return fileURLToPath(new URL("../tools/frames_to_raw.ps1", import.meta.url));
 }
 
+function winGetRoot(): string | null {
+  const local = process.env["LOCALAPPDATA"];
+  return local ? join(local, "Microsoft", "WinGet") : null;
+}
+
+function findInWinGetPackages(): string | null {
+  const root = winGetRoot();
+  if (!root) return null;
+  const links = join(root, "Links", "ffmpeg.exe");
+  if (existsSync(links)) return links;
+  const packages = join(root, "Packages");
+  if (!existsSync(packages)) return null;
+  try {
+    for (const entry of readdirSync(packages, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !entry.name.startsWith("Gyan.FFmpeg")) continue;
+      const pending: Array<{ dir: string; depth: number }> = [{ dir: join(packages, entry.name), depth: 0 }];
+      while (pending.length > 0) {
+        const current = pending.pop();
+        if (!current) continue;
+        try {
+          for (const child of readdirSync(current.dir, { withFileTypes: true })) {
+            const full = join(current.dir, child.name);
+            if (child.isDirectory()) {
+              if (current.depth < 5) pending.push({ dir: full, depth: current.depth + 1 });
+            } else if (child.name.toLowerCase() === "ffmpeg.exe") {
+              return full;
+            }
+          }
+        } catch {
+          continue;
+        }
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export function findFfmpeg(cfg: Config): string | null {
   const explicit = process.env["GTASA_FFMPEG"];
   if (explicit) {
@@ -61,7 +100,56 @@ export function findFfmpeg(cfg: Config): string | null {
   for (const candidate of [join(process.cwd(), "tools", "ffmpeg.exe"), join(cfg.gamePath, "ffmpeg.exe")]) {
     if (existsSync(candidate)) return candidate;
   }
-  return null;
+  return findInWinGetPackages();
+}
+
+export type FfmpegInstallResult = { ok: boolean; message: string; output: string };
+
+export async function installFfmpeg(cfg: Config): Promise<FfmpegInstallResult> {
+  const winget = process.env["GTASA_WINGET"] ?? Bun.which("winget") ?? null;
+  if (!winget) {
+    return { ok: false, message: "winget was not found; install ffmpeg manually from https://ffmpeg.org/download.html or set GTASA_FFMPEG", output: "" };
+  }
+  const spawned = (() => {
+    try {
+      return {
+        proc: Bun.spawn([
+          winget, "install", "--id", "Gyan.FFmpeg", "-e",
+          "--accept-source-agreements", "--accept-package-agreements", "--disable-interactivity",
+        ], { stdout: "pipe", stderr: "pipe", stdin: "ignore" }),
+      };
+    } catch (error) {
+      return { error };
+    }
+  })();
+  if ("error" in spawned) {
+    const reason = spawned.error instanceof Error ? spawned.error.message : String(spawned.error);
+    return { ok: false, message: `failed to start winget: ${reason}`, output: "" };
+  }
+  const proc = spawned.proc;
+  const timeoutMs = 10 * 60 * 1000;
+  const timer = setTimeout(() => {
+    try { proc.kill(); } catch { /* already exited */ }
+  }, timeoutMs);
+  let stdout = "";
+  let stderr = "";
+  let exitCode = -1;
+  try {
+    const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    stdout = out;
+    stderr = err;
+    exitCode = await proc.exited;
+  } finally {
+    clearTimeout(timer);
+  }
+  const output = `${stdout}\n${stderr}`.trim().slice(-2000);
+  if (exitCode !== 0) {
+    return { ok: false, message: `winget install exited with code ${exitCode}`, output };
+  }
+  if (!findFfmpeg(cfg)) {
+    return { ok: false, message: "winget finished but ffmpeg was not found on PATH or in WinGet packages; reopen the terminal or set GTASA_FFMPEG", output };
+  }
+  return { ok: true, message: "ffmpeg installed via winget", output };
 }
 
 function removeTemp(dir: string): void {
@@ -299,7 +387,8 @@ export async function stopRecording(cfg: Config, options: { session?: Session; f
     return {
       ok: false,
       code: "FFMPEG_NOT_FOUND",
-      message: "ffmpeg was not found on PATH, in GTASA_FFMPEG, or at tools/ffmpeg.exe. Install it, verify with 'ffmpeg -version', then retry video_stop with format mp4; or call again with format gif or skip.",
+      message: "ffmpeg was not found on PATH, in GTASA_FFMPEG, or at tools/ffmpeg.exe. Ask the user to choose: install (run 'winget install --id Gyan.FFmpeg -e', verify 'ffmpeg -version', then video_stop format mp4), gif (video_stop format gif), or skip (video_stop format skip).",
+      askUser: "ffmpeg is needed to encode the MP4 clip. Do you want help installing it (winget), fall back to GIF, or skip the video and delete the temporary frames?",
       install: "winget install --id Gyan.FFmpeg -e",
       options: ["install", "gif", "skip"],
       framesRetained: state.frameCount,

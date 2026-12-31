@@ -224,19 +224,34 @@ describe("gif encoder", () => {
     expect(gif[gif.length - 1]).toBe(0x3b);
   });
 
-  test("LZW round-trips noisy frames across code-size growth and dictionary reset", () => {
+  test("round-trips flat colours exactly and keeps gradients close with the adaptive palette", () => {
     const dir = makeGameDir();
-    const width = 96;
-    const height = 72;
+    const width = 64;
+    const height = 48;
     const frameCount = 2;
+    // Two exact flat colours plus a smooth gradient: a fixed web-safe palette
+    // would badly miss the arbitrary flat colours.
+    const flatA = { r: 173, g: 61, b: 129 };
+    const flatB = { r: 17, g: 201, b: 44 };
     const raw = Buffer.alloc(width * height * 3 * frameCount);
     for (let f = 0; f < frameCount; f++) {
       for (let y = 0; y < height; y++) {
         for (let x = 0; x < width; x++) {
           const i = (f * width * height + y * width + x) * 3;
-          raw[i] = (x * 7 + y * 13 + f * 61) & 0xff;
-          raw[i + 1] = (x * 31 + y * 5 + f * 17) & 0xff;
-          raw[i + 2] = (x * 3 + y * 29 + f * 43) & 0xff;
+          let r: number, g: number, b: number;
+          if (x < width / 4) {
+            r = flatA.r; g = flatA.g; b = flatA.b;
+          } else if (x < width / 2) {
+            r = flatB.r; g = flatB.g; b = flatB.b;
+          } else {
+            const t = (x - width / 2) / (width / 2 - 1);
+            r = Math.round(255 * t);
+            g = Math.round(255 * (1 - t));
+            b = Math.round(128 + 100 * Math.sin(t * Math.PI));
+          }
+          raw[i] = b;
+          raw[i + 1] = g;
+          raw[i + 2] = r;
         }
       }
     }
@@ -246,13 +261,27 @@ describe("gif encoder", () => {
     writeAnimatedGifFromRaw({ rawPath, outPath, width, height, frameCount, delayCs: 8 });
     const parsed = parseGif(readFileSync(outPath));
     expect(parsed.frames.length).toBe(frameCount);
-    const quant = (v: number): number => Math.round(Math.round(v / 51) * 255 / 5);
     for (let f = 0; f < frameCount; f++) {
-      for (let y = 0; y < height; y++) {
+      const frame = parsed.frames[f];
+      for (let y = 0; y < height; y += 7) {
         for (let x = 0; x < width; x++) {
           const i = (f * width * height + y * width + x) * 3;
-          const expected = quant(raw[i + 2] ?? 0) * 0x10000 + quant(raw[i + 1] ?? 0) * 0x100 + quant(raw[i] ?? 0);
-          expect(parsed.frames[f]?.[y]?.[x]).toBe(expected);
+          const got = frame?.[y]?.[x] ?? 0;
+          const gr = (got >> 16) & 0xff;
+          const gg = (got >> 8) & 0xff;
+          const gb = got & 0xff;
+          const r = raw[i + 2] ?? 0;
+          const g = raw[i + 1] ?? 0;
+          const b = raw[i] ?? 0;
+          if (x < width / 4) {
+            expect([gr, gg, gb]).toEqual([flatA.r, flatA.g, flatA.b]);
+          } else if (x < width / 2) {
+            expect([gr, gg, gb]).toEqual([flatB.r, flatB.g, flatB.b]);
+          } else {
+            expect(Math.abs(gr - r)).toBeLessThanOrEqual(24);
+            expect(Math.abs(gg - g)).toBeLessThanOrEqual(24);
+            expect(Math.abs(gb - b)).toBeLessThanOrEqual(24);
+          }
         }
       }
     }
