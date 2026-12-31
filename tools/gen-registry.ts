@@ -68,7 +68,7 @@ const toolSections: Array<{ title: string; rows: Array<[string, string, string]>
       ["call_function", "Call a function from the verified signature registry; list=true enumerates it", "name?, args?, list?"],
       ["plugin_test_status", "Structured plugin test header status: manifest, hit counters, assertions, log + truncation", "pluginName, reset?: bool"],
       ["crash_report", "Last crash report: module, address, exception code, dump path", "{}"],
-      ["run_tests", "Run declarative scenario files/steps and return pass/fail, logs, screenshots, clips, crash dump path and session folder; writes summary.md and verbose.log (steps include record/stop_record/expect_error)", "file? or scenarios?, stopOnFailure?, modName?"],
+      ["run_tests", "Run declarative scenario files/steps and return pass/fail, logs, screenshot paths, clips, crash dump path and session folder; writes summary.md and verbose.log (steps include record/stop_record/expect_error). Inline screenshot images are capped at 6 MB base64; extras report paths only (omittedInlineImages)", "file? or scenarios?, stopOnFailure?, modName?, inlineImages?"],
     ],
   },
   {
@@ -173,7 +173,7 @@ function generateDocs(): string {
     "- `screenshot` / `frame_capture` return both MCP image content and the PNG path; the PNG is written to `<game_path>/_debug/<mod_name>/<session_timestamp>/capture/shot-NNNN[-label].png`.",
     "- Session artifacts live in `<game_path>/_debug/<mod_name>/<session_timestamp>/`: `capture/*.png`, `clip/*.mp4|*.gif`, `clip/temp/frame-NNNNNN.jpg` (removed after encode or skip), `summary.md`, `verbose.log`. The newest 5 sessions per mod are kept. `mod_name` comes from `session_start`/`plugin_load`/`run_tests`, else `adhoc`.",
     "- `video_start` records every presented frame as JPEG q95; `video_stop({ format })` finalizes with ffmpeg H.264 (`auto`/`mp4`), an animated GIF at every 5th frame (10th above 600 frames), or `skip` (deletes temp frames). Successful encodes verify a non-empty output before deleting `clip/temp/`; failed encodes keep frames for retry. When ffmpeg is missing (`PATH`, `GTASA_FFMPEG`, `tools/ffmpeg.exe`) it returns `FFMPEG_NOT_FOUND` with `winget install --id Gyan.FFmpeg -e` and retry via `format: mp4`, `gif`, or `skip`.",
-    "- `run_tests` writes `summary.md` (pass/fail per scenario and step, capture/clip counts) and `verbose.log` (server events + bridge log since session start) into the session folder.",
+    "- `run_tests` writes `summary.md` (pass/fail per scenario and step, capture/clip counts) and `verbose.log` (server events + bridge log since session start) into the session folder. Inline screenshot images share a 6 MB base64 budget per response (above ~8 MB a single MCP stdio message fails on Windows); screenshots beyond the budget stay on disk and are listed in `screenshots` with `inlineImage: false` and `omittedInlineImages`. Pass `inlineImages: false` to return paths only.",
     "- `plugin_unload` / `plugin_reload` confirm the module is actually gone after `FreeLibrary`; if a reference count or callback keeps it loaded they fail with `MODULE_STILL_LOADED`.",
     "- `script_call_opcode` rejects unknown argument types, bounds-checks its buffer, and returns outputs, e.g. `{ opcode: \"0x01BD\", outputs: [\"int\"] }`.",
     "- `call_function` only accepts signatures verified against the 1.0 US exe and listed in the bridge registry; pass `list: true` to enumerate.",

@@ -9,6 +9,10 @@ import * as proc from "../process.ts";
 import { captureFrame } from "./game.ts";
 import { startRecording, stopRecording, type VideoFormat } from "../video.ts";
 
+// Keep one JSON-RPC response under the ~8 MB stdio message limit on Windows;
+// screenshots beyond the budget still save to the session and return their paths.
+const MAX_INLINE_IMAGE_BASE64 = 6_000_000;
+
 const scalarSchema = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 
 const conditionSchema = z.object({
@@ -129,7 +133,9 @@ async function executeStep(
   index: number,
   step: ScenarioStep,
   screenshots: string[],
-  imageBlocks: Array<{ type: "image"; data: string; mimeType: string }>
+  images: Array<{ type: "image"; data: string; mimeType: string }>,
+  imageBudget: { remaining: number; omitted: number },
+  inlineImages: boolean
 ): Promise<StepResult> {
   try {
     let details: unknown = null;
@@ -157,21 +163,29 @@ async function executeStep(
       case "screenshot": {
         const parsed = await captureFrame(cfg, step.label);
         let shotPath = "";
+        let inlined = false;
         for (const block of parsed.content) {
-          if (block.type === "image") imageBlocks.push(block);
-          else {
-            const text = block.text;
-            if (text.startsWith("{")) {
-              const parsedText: unknown = JSON.parse(text);
-              const info = z.object({ path: z.string().optional(), relative: z.string().optional() }).safeParse(parsedText);
-              if (info.success && info.data.path) shotPath = info.data.path;
-            } else if (text.startsWith("Screenshot failed")) {
-              throw new BridgeError("CAPTURE_FAILED", text);
+          if (block.type === "image") {
+            if (inlineImages && block.data.length <= imageBudget.remaining) {
+              imageBudget.remaining -= block.data.length;
+              images.push(block);
+              inlined = true;
+            } else {
+              imageBudget.omitted++;
             }
+            continue;
+          }
+          const text = block.text;
+          if (text.startsWith("{")) {
+            const parsedText: unknown = JSON.parse(text);
+            const info = z.object({ path: z.string().optional(), relative: z.string().optional() }).safeParse(parsedText);
+            if (info.success && info.data.path) shotPath = info.data.path;
+          } else if (text.startsWith("Screenshot failed")) {
+            throw new BridgeError("CAPTURE_FAILED", text);
           }
         }
         if (shotPath) screenshots.push(shotPath);
-        details = { path: shotPath || null, label: step.label ?? null };
+        details = { path: shotPath || null, label: step.label ?? null, inlineImage: inlined };
         break;
       }
       case "record": {
@@ -442,14 +456,17 @@ export function registerTestingTools(server: McpServer, cfg: Config) {
       scenarios: z.array(z.unknown()).optional().describe("Inline scenario array (validated against the scenario schema)"),
       stopOnFailure: z.boolean().optional().describe("Stop after the first failing scenario (default false)"),
       modName: z.string().optional().describe("Mod name for the session folder (defaults to the last loaded plugin name, then 'adhoc')"),
+      inlineImages: z.boolean().optional().describe("Return screenshot images inline (default true, capped by a byte budget); false returns paths only"),
     },
-    async ({ file, scenarios, stopOnFailure, modName }) => {
+    async ({ file, scenarios, stopOnFailure, modName, inlineImages }) => {
       try {
         if (!file && !scenarios) throw new BridgeError("BAD_ARGUMENT", "provide file or scenarios");
         const list = file ? loadScenarios(file) : z.array(scenarioSchema).parse(scenarios);
         if (modName) setActiveModName(modName);
         const session = ensureSession(cfg, modName);
         const clipsBeforeRun = session.clips.length;
+        const includeInlineImages = inlineImages ?? true;
+        const imageBudget = { remaining: includeInlineImages ? MAX_INLINE_IMAGE_BASE64 : 0, omitted: 0 };
         const runStartedAt = new Date().toISOString();
         const runStartedMs = Date.now();
         const results: Array<Record<string, unknown>> = [];
@@ -469,7 +486,7 @@ export function registerTestingTools(server: McpServer, cfg: Config) {
             for (let i = 0; i < steps.length; i++) {
               const step = steps[i];
               if (!step) continue;
-              const result = await executeStep(cfg, phase, i, step, screenshots, images);
+              const result = await executeStep(cfg, phase, i, step, screenshots, images, imageBudget, includeInlineImages);
               stepResults.push(result);
               if (!result.passed) {
                 scenarioPassed = false;
@@ -492,7 +509,7 @@ export function registerTestingTools(server: McpServer, cfg: Config) {
               for (let i = 0; i < scenario.cleanup.length; i++) {
                 const step = scenario.cleanup[i];
                 if (!step) continue;
-                const result = await executeStep(cfg, "cleanup", i, step, screenshots, images);
+                const result = await executeStep(cfg, "cleanup", i, step, screenshots, images, imageBudget, includeInlineImages);
                 stepResults.push(result);
                 if (!result.passed) scenarioPassed = false;
               }
@@ -564,6 +581,7 @@ export function registerTestingTools(server: McpServer, cfg: Config) {
                 passed: overallPassed,
                 results,
                 screenshots: allScreenshots,
+                omittedInlineImages: imageBudget.omitted,
                 crashReport,
                 session: {
                   root: session.root,

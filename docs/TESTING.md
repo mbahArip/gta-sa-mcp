@@ -132,6 +132,6 @@ Declarative scenarios live in `scenarios/*.json`. A scenario has optional `setup
 
 `record` takes optional `maxFrames` and `fps`; `stop_record` takes optional `format` (`auto`, `mp4`, `gif`, `skip`) and fails the step with the returned error code when finalizing fails.
 
-`run_tests` runs one or more scenarios and returns per-step pass/fail logs, screenshot paths and image content, the session folder paths, plus the crash report and dump path if the game crashed. Cleanup runs even after a failed step unless the process is gone.
+`run_tests` runs one or more scenarios and returns per-step pass/fail logs, screenshot paths and image content, the session folder paths, plus the crash report and dump path if the game crashed. Cleanup runs even after a failed step unless the process is gone. Inline screenshot images share a 6 MB base64 budget per response (a single MCP stdio message above ~8 MB fails on Windows); screenshots beyond the budget stay on disk, report `inlineImage: false`, and are counted in `omittedInlineImages`. Pass `inlineImages: false` to return paths only.
 
 Included scenarios: `smoke.json`, `plugin_test_plugin.json`, `save_load.json`, `edge_errors.json`, `edge_input_lifecycle.json`, `edge_vehicles.json`.
