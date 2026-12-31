@@ -37,7 +37,6 @@ type RecordStopResponse = {
 };
 
 const DEFAULT_FPS = 60;
-const GIF_MAX_WIDTH = 480;
 const GIF_STEP_DEFAULT = 5;
 const GIF_STEP_LARGE = 10;
 const GIF_STEP_LARGE_THRESHOLD = 600;
@@ -226,9 +225,10 @@ async function encodeGif(state: VideoState): Promise<Record<string, unknown>> {
   const fps = effectiveFps(state);
   const step = state.frameCount > GIF_STEP_LARGE_THRESHOLD ? GIF_STEP_LARGE : GIF_STEP_DEFAULT;
   const delayCs = Math.max(1, Math.round((100 * step) / fps));
-  const baseWidth = Math.min(GIF_MAX_WIDTH, state.width);
-  const targetWidth = Math.max(4, baseWidth - (baseWidth % 4));
-  const targetHeight = Math.max(1, Math.round((state.height * targetWidth) / state.width));
+  // GIFs keep the game's native resolution; the encoder scales 1:1 and the
+  // raw-frame conversion handles any width without row padding.
+  const targetWidth = state.width;
+  const targetHeight = state.height;
   const rawPath = join(state.tempDir, "frames.raw");
   const clip = nextClipPath(state.session, "gif");
 

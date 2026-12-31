@@ -122,7 +122,7 @@ verbose.log                        server events and bridge log since session st
 - `video_start` records every presented frame as JPEG q95 into `clip/temp/`, capped by `maxFrames` (default 3600, about 60 seconds at 60 fps). Encoding runs inside the render loop, so the game's frame rate can drop while a recording is active; clips use the measured capture rate so playback speed stays real-time.
 - `video_stop({ format })` finalizes the recording:
   - `auto` (default) or `mp4` encodes every frame to H.264 with ffmpeg.
-  - `gif` builds an animated GIF from every 5th frame (every 10th above 600 frames), at most 480 px wide, with an adaptive 256-colour palette built from the clip's frames (median cut) and a built-in encoder.
+  - `gif` builds an animated GIF from every 5th frame (every 10th above 600 frames) at the game's native resolution, with an adaptive 256-colour palette built from the clip's frames (median cut) and a built-in encoder.
   - `skip` deletes the temporary frames.
   - After a successful encode (non-empty output) or skip, `clip/temp/` is removed. If encoding fails, the frames stay for a retry.
 - When ffmpeg is missing, `video_stop` prompts the user through MCP elicitation to choose: install ffmpeg via winget (then verifies it and encodes the MP4), fall back to an animated GIF, or skip and delete the temporary frames. Clients without elicitation support receive `FFMPEG_NOT_FOUND` with `askUser`, `install: "winget install --id Gyan.FFmpeg -e"` and `options: ["install", "gif", "skip"]`, so the agent can ask the same question and call `video_stop({ format: "mp4" | "gif" | "skip" })` next.
